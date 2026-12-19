@@ -1,0 +1,19 @@
+{
+  "base_url": "https://bookstack.interna.example",
+  "public_url": "https://bookstack.interna.example",
+  "token_id": "REEMPLAZAR",
+  "token_secret": "REEMPLAZAR",
+  "bookstack_ca_file": "/etc/mcp-bookstack/pki/bookstack-ca.pem",
+  "proxy_url": "http://proxy.corporativo.example:3128",
+  "allow_http": false,
+  "enabled_tools": ["search", "read_page", "list_content", "read_container", "recent_changes", "health"],
+  "request_timeout_ms": 10000,
+  "request_budget_ms": 20000,
+  "operation_timeout_ms": 30000,
+  "concurrency": 2,
+  "max_queue": 16,
+  "max_retries": 2,
+  "max_response_bytes": 2097152,
+  "max_output_chars": 40000,
+  "audit": true
+}

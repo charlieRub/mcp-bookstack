@@ -1,0 +1,61 @@
+// Genera docs/OPCIONES.md a partir de src/config.mjs, para que la documentación nunca se desvíe del código.
+import fs from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {OPTION_GROUPS} from '../src/config.mjs';
+
+const celda = v => String(v).replace(/\|/g, '\\|').replace(/\n/g, '\\n');
+const defecto = t =>
+  t.required
+    ? '**obligatoria**'
+    : t.def === undefined
+      ? '—'
+      : Array.isArray(t.def)
+        ? t.def.length
+          ? 'todas'
+          : 'vacío'
+        : `\`${t.def}\``;
+
+export function generar() {
+  const total = Object.values(OPTION_GROUPS).reduce((n, g) => n + Object.keys(g).length, 0);
+  return [
+    '# Opciones del MCP',
+    '',
+    '> Generado por `npm run docs:options` desde `src/config.mjs`. No lo edites a mano: un test comprueba que coincide.',
+    '',
+    `Hay ${total} opciones, pero solo **tres son obligatorias**: \`BOOKSTACK_URL\`, \`BOOKSTACK_TOKEN_ID\` y \`BOOKSTACK_TOKEN_SECRET\`. Los demás valores por defecto son los que mejor resultado dieron en las pruebas.`,
+    '',
+    'Se pueden dar como variables de entorno o en un JSON con permisos 600 (`BOOKSTACK_CONFIG_FILE`) usando el nombre de la columna «En el JSON». Si están en los dos sitios, gana la variable.',
+    '',
+    'Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (en Docker: `docker exec mcp-bookstack node src/cli.mjs --config`).',
+    '',
+    ...Object.entries(OPTION_GROUPS).flatMap(([grupo, opciones]) => [
+      `## ${grupo}`,
+      '',
+      '| Variable | En el JSON | Por defecto | Valores | Para qué sirve |',
+      '|---|---|---|---|---|',
+      ...Object.entries(opciones).map(
+        ([k, [variable, t, explicacion]]) =>
+          `| ${variable ? `\`${variable}\`` : '—'} | \`${k}\` | ${celda(defecto(t))} | ${celda(t.limits)} | ${celda(explicacion)} |`,
+      ),
+      '',
+    ]),
+    '## Arranque y red',
+    '',
+    '| Variable | Para qué sirve |',
+    '|---|---|',
+    '| `BOOKSTACK_CONFIG_FILE` | JSON de configuración con permisos 600. |',
+    '| `BOOKSTACK_PROFILE` | `local`: menos texto por llamada (5 resultados, 3000 caracteres) para modelos pequeños en CPU. |',
+    '| `MCP_HOST`, `MCP_PORT` | Escucha del modo `--http` (`0.0.0.0`, `8765`). |',
+    '| `MCP_BEARER_TOKEN` o `MCP_BEARER_TOKEN_FILE` | Token que debe presentar el cliente (32 caracteres o más). |',
+    '| `MCP_ALLOWED_HOSTS` | Cabeceras `Host` admitidas, separadas por comas. |',
+    '| `BOOKSTACK_HTTP_CONFIG_FILE` | Alternativa a las cuatro anteriores en un JSON. |',
+    '| `BOOKSTACK_MTLS_CONFIG_FILE` | JSON del modo `--https` (ver `examples/mtls.example.json`). |',
+    '| `NODE_EXTRA_CA_CERTS` | CA interna para los servidores de embeddings y rerank por HTTPS. |',
+    '',
+  ].join('\n');
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  fs.writeFileSync(new URL('../docs/OPCIONES.md', import.meta.url), generar());
+  console.log('docs/OPCIONES.md actualizado');
+}

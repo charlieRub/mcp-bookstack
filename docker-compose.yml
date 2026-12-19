@@ -1,0 +1,24 @@
+# mcp-bookstack: servidor MCP para BookStack.
+# Necesita en esta carpeta mcp.env (cópialo de mcp.env.example, con permisos 600).
+# Arranque: docker compose up -d --build
+# Los cambios propios (red de Open WebUI, certificado de la CA, memoria) van en docker-compose.override.yml:
+# hay un ejemplo en deploy/docker-compose.override.example.yml.
+name: mcp-bookstack
+services:
+  mcp-bookstack:
+    image: mcp-bookstack:0.5.1
+    build: .
+    container_name: mcp-bookstack
+    restart: unless-stopped
+    env_file: mcp.env
+    # Solo en el propio equipo. Para servirlo a otro servidor, pon nginx delante (deploy/nginx-mcp-bookstack.conf.example).
+    ports: ["127.0.0.1:8765:8765"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    volumes:
+      - mcp-bookstack-data:/data
+
+volumes:
+  mcp-bookstack-data:

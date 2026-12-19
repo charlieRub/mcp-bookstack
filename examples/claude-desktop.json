@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "bookstack": {
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "--env-file", "/opt/mcp-bookstack/mcp.env",
+        "--entrypoint", "node",
+        "mcp-bookstack:0.5.1", "src/cli.mjs"
+      ]
+    }
+  }
+}

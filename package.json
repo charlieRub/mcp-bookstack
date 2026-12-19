@@ -1,0 +1,46 @@
+{
+  "name": "mcp-bookstack",
+  "version": "0.5.1",
+  "type": "module",
+  "description": "MCP server for BookStack: search, read and safely update your wiki from any AI chat",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "mcp-bookstack": "src/cli.mjs"
+  },
+  "scripts": {
+    "start": "node src/cli.mjs",
+    "config": "node src/cli.mjs --config",
+    "test": "node --test --test-timeout=60000 --test-force-exit test/*.test.mjs && node --test test/hostile.mjs",
+    "test:stress": "node --expose-gc test/stress.mjs",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check": "npm run lint && npm run format:check && npm test",
+    "docs:options": "node scripts/generate-options.mjs",
+    "deps:check": "node scripts/dependencies.mjs",
+    "security:gate": "npm run deps:check && npm run check"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.5.0",
+    "undici": "8.14.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@modelcontextprotocol/client": "2.5.0",
+    "eslint": "10.17.0",
+    "globals": "17.15.0",
+    "prettier": "3.10.3"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "bookstack",
+    "open-webui",
+    "documentation"
+  ]
+}

@@ -1,0 +1,13 @@
+node_modules/
+evidence/
+coverage/
+
+# Secretos y datos de cada instalación: nunca en el repositorio
+mcp.env
+.env
+*.key
+*.pem
+*.p12
+*.pfx
+docker-compose.override.yml
+*.tar.gz

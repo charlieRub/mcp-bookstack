@@ -1,0 +1,9 @@
+node_modules/
+evidence/
+docs/
+deploy/
+examples/
+prompts/
+*.md
+*.json
+*.yml

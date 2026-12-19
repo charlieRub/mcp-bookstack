@@ -1,0 +1,49 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "enabledManagers": [
+    "npm"
+  ],
+  "rangeStrategy": "pin",
+  "automerge": false,
+  "platformAutomerge": false,
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "minimumReleaseAge": "3 days",
+  "schedule": [
+    "before 7am every weekday"
+  ],
+  "timezone": "Etc/UTC",
+  "packageRules": [
+    {
+      "matchPackageNames": [
+        "@modelcontextprotocol/*"
+      ],
+      "groupName": "mcp-sdk"
+    },
+    {
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "dependencyDashboardApproval": true
+    }
+  ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "before 7am on monday"
+    ]
+  },
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "schedule": [
+      "at any time"
+    ],
+    "minimumReleaseAge": "0 days",
+    "dependencyDashboardApproval": false,
+    "automerge": false
+  }
+}

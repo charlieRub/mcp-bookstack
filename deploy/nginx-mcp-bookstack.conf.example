@@ -1,0 +1,18 @@
+# Publica mcp-bookstack por HTTPS en https://wiki.example.com/mcp-bookstack/mcp
+# Pega este bloque dentro del server { listen 443 ssl; ... } que ya sirve BookStack y recarga:
+#   sudo nginx -t && sudo systemctl reload nginx
+# Añade wiki.example.com a MCP_ALLOWED_HOSTS en mcp.env.
+
+location /mcp-bookstack/ {
+    # Solo el servidor de Open WebUI. Cambia la IP por la suya.
+    allow 192.0.2.10;
+    deny all;
+
+    proxy_pass http://127.0.0.1:8765/;
+    proxy_set_header Host $host;
+    proxy_http_version 1.1;
+    # Respuestas en streaming
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+    client_max_body_size 1m;
+}

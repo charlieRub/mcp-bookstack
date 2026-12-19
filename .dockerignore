@@ -1,0 +1,15 @@
+node_modules
+evidence
+test
+scripts
+docs
+deploy
+examples
+prompts
+.github
+.git
+*.md
+!NOTICE.md
+mcp.env
+*.pem
+*.key

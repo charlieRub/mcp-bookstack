@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "bookstack": {
+      "type": "http",
+      "url": "https://wiki.example.com/mcp-bookstack/mcp",
+      "headers": { "Authorization": "Bearer ${BOOKSTACK_MCP_TOKEN}" }
+    }
+  }
+}

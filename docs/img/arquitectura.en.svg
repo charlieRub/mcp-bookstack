@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="460" viewBox="0 0 1100 460" role="img" aria-label="Arquitectura de mcp-bookstack">
+  <style>
+    text { font-family: Inter, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .t { font-size: 17px; font-weight: 600; fill: #0f1b2d; }
+    .s { font-size: 13px; fill: #4a5d73; }
+    .l { font-size: 12.5px; fill: #4a5d73; }
+    .h { font-size: 12px; font-weight: 600; fill: #7a8ba0; letter-spacing: 1.2px; }
+    .box { fill: #ffffff; stroke: #d5dde7; stroke-width: 1.5; }
+    .arrow { stroke: #2b7bb9; stroke-width: 2; fill: none; marker-end: url(#a); }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#2b7bb9"/></marker>
+  </defs>
+  <rect width="1100" height="460" rx="16" fill="#f5f8fb"/>
+
+  <text x="40" y="48" class="h">CLIENTS</text>
+  <text x="440" y="48" class="h">MCP SERVER</text>
+  <text x="840" y="48" class="h">DOCUMENTATION</text>
+
+  <!-- clientes -->
+  <rect x="40" y="70" width="270" height="96" rx="12" class="box"/>
+  <text x="60" y="104" class="t">Chat: Open WebUI</text>
+  <text x="60" y="128" class="s">Any model with tool calling</text>
+  <text x="60" y="147" class="s">(local or through an API)</text>
+
+  <rect x="40" y="186" width="270" height="96" rx="12" class="box"/>
+  <text x="60" y="220" class="t">Agents</text>
+  <text x="60" y="244" class="s">Claude Code, Claude Desktop,</text>
+  <text x="60" y="263" class="s">Cursor, Codex, VS Code</text>
+
+  <rect x="40" y="302" width="270" height="96" rx="12" class="box"/>
+  <text x="60" y="336" class="t">Any MCP client</text>
+  <text x="60" y="360" class="s">Scripts, automations</text>
+  <text x="60" y="379" class="s">and your own apps</text>
+
+  <!-- flechas cliente -> mcp -->
+  <path d="M 310 118 C 370 118, 370 200, 430 200" class="arrow"/>
+  <path d="M 310 234 L 430 234" class="arrow"/>
+  <path d="M 310 350 C 370 350, 370 268, 430 268" class="arrow"/>
+  <text x="318" y="108" class="l">HTTPS + Bearer</text>
+  <text x="330" y="226" class="l">stdio or HTTP</text>
+  <text x="318" y="372" class="l">HTTP</text>
+
+  <!-- mcp -->
+  <rect x="440" y="100" width="300" height="270" rx="14" fill="#0f1b2d"/>
+  <text x="466" y="140" font-size="21" font-weight="700" fill="#ffffff">mcp-bookstack</text>
+  <text x="466" y="164" font-size="13" fill="#9fb3c8">Docker, 512 MB, read-only by default</text>
+  <g font-size="13.5" fill="#e8eef6">
+    <rect x="466" y="184" width="248" height="34" rx="8" fill="#1b2f4a"/>
+    <text x="482" y="206">search, read_page, list_content</text>
+    <rect x="466" y="226" width="248" height="34" rx="8" fill="#1b2f4a"/>
+    <text x="482" y="248">report_missing_doc</text>
+    <rect x="466" y="268" width="248" height="34" rx="8" fill="#14433f"/>
+    <text x="482" y="290">Propose, confirm, apply</text>
+  </g>
+  <text x="466" y="334" font-size="12.5" fill="#9fb3c8">Section search with coverage report</text>
+  <text x="466" y="353" font-size="12.5" fill="#9fb3c8">Change log on every write</text>
+
+  <!-- mcp -> bookstack -->
+  <path d="M 740 234 L 830 234" class="arrow"/>
+  <text x="752" y="224" class="l">REST API</text>
+
+  <!-- bookstack -->
+  <rect x="840" y="150" width="220" height="170" rx="14" class="box"/>
+  <g transform="translate(866 176)">
+    <rect x="0" y="40" width="74" height="15" rx="3" fill="#1e3a5f"/>
+    <rect x="6" y="22" width="68" height="15" rx="3" fill="#25507f"/>
+    <rect x="2" y="4" width="64" height="15" rx="3" fill="#2f6aa8"/>
+  </g>
+  <text x="866" y="262" class="t">BookStack</text>
+  <text x="866" y="286" class="s">Books, chapters, pages</text>
+  <text x="866" y="305" class="s">and images</text>
+
+  <text x="40" y="432" class="l">Nothing is saved without a proposal and a person's confirmation. There is no delete operation.</text>
+</svg>

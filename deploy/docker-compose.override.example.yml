@@ -1,0 +1,15 @@
+# Copia a docker-compose.override.yml y deja solo lo que necesites. Docker lo suma a docker-compose.yml.
+services:
+  mcp-bookstack:
+    # Open WebUI en Docker en este mismo equipo: une el MCP a su red.
+    # En Open WebUI la URL será http://mcp-bookstack:8765/mcp y en MCP_ALLOWED_HOSTS hay que añadir mcp-bookstack:8765.
+    networks: [default, openwebui]
+    # Certificado de la CA interna de BookStack (y BOOKSTACK_CA_FILE=/ca/ca.pem en mcp.env).
+    volumes:
+      - ./ca.pem:/ca/ca.pem:ro
+
+networks:
+  openwebui:
+    external: true
+    # Nombre de la red de Open WebUI: docker network ls
+    name: open-webui_default

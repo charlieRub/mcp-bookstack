@@ -1,0 +1,10 @@
+{
+  "host": "127.0.0.1",
+  "port": 8443,
+  "key_file": "/run/credentials/mcp-bookstack.service/server.key",
+  "cert_file": "/etc/mcp-bookstack/pki/server.pem",
+  "client_ca_file": "/etc/mcp-bookstack/pki/client-ca.pem",
+  "allowed_hosts": ["mcp.interna.example:8443"],
+  "allowed_client_fingerprints": ["REEMPLAZAR_POR_HUELLA_SHA256_DE_64_CARACTERES_HEXADECIMALES"],
+  "max_connections": 32
+}
