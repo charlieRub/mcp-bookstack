@@ -92,3 +92,14 @@ export function listHeadings(lines) {
     return t ? [{i, level: t.nivel, text: t.texto}] : [];
   });
 }
+
+/**
+ * Quita lo que una persona no ve en la página pero el modelo sí leería: caracteres de formato invisibles (ancho cero,
+ * marcas de dirección, etiquetas Unicode U+E0000–E007F) y comentarios HTML. Es la vía típica para esconder
+ * instrucciones en un documento (prompt injection indirecta). Los saltos de línea y tabuladores se conservan.
+ */
+export const sanitizeForModel = s =>
+  String(s ?? '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/[\u{E0000}-\u{E007F}]/gu, '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u00AD]/g, '');

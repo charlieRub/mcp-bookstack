@@ -42,11 +42,12 @@ Capturas reales de Open WebUI 0.13.3 con una wiki de ejemplo.
 | `search` | Búsqueda por secciones con la fuente, y `cobertura`: qué partes de la pregunta no están documentadas | lectura |
 | `read_page` | Lee una página, o hasta cuatro a la vez, con las páginas que enlaza | lectura |
 | `list_content` | Libros, capítulos y páginas, para explorar cuando la búsqueda no basta | lectura |
+| `wiki_map` | El árbol de la wiki (estantes → libros → capítulos), qué se puede editar y dónde hay páginas parecidas, para que el modelo decida dónde va algo nuevo | lectura |
 | `get_image` | Devuelve una captura de una página, para modelos con visión | lectura, opcional |
 | `read_container`, `recent_changes`, `health` | Un capítulo entero, últimos cambios, estado del servidor | lectura, opcional |
 | `report_missing_doc` | Anota una pregunta que la wiki no pudo responder | registro |
 | `propose_page_update` | Prepara un cambio: añadir una fila, sustituir texto, añadir o sustituir una sección, renombrar, mover, etiquetas | escritura |
-| `propose_new_page` | Prepara una página o un capítulo nuevos | escritura |
+| `propose_new_page` | Prepara una página, capítulo, libro o estante nuevos (o una página con su capítulo y libro nuevos en una sola propuesta) | escritura |
 | `apply_change` | Guarda una o varias propuestas cuando la persona confirma | escritura |
 
 ## Cómo funcionan las escrituras
@@ -213,7 +214,7 @@ El registro muestra cada consulta y cada cambio con el usuario de Open WebUI, si
 ## Seguridad
 
 - Lista cerrada de rutas de la API de BookStack, TLS verificado, token Bearer comparado en tiempo constante y nombres de host permitidos.
-- La escritura se limita a los libros de `BOOKSTACK_WRITE_BOOKS`. Cada propuesta queda ligada a la persona que la pidió y no se aplica si la página ha cambiado entretanto. Con Open WebUI el servidor comprueba además que el «sí» llega en un mensaje posterior; con agentes y stdio, la confirmación es la aprobación de herramientas del propio cliente.
+- La escritura se limita a los libros de `BOOKSTACK_WRITE_BOOKS` o de los estantes de `BOOKSTACK_WRITE_SHELVES`; los estantes nuevos solo con `BOOKSTACK_WRITE_ALL`. No se crea un capítulo, libro o estante que ya exista. Cada propuesta queda ligada a la persona que la pidió y no se aplica si la página ha cambiado entretanto. Si el cliente admite formularios MCP (Open WebUI sí), `apply_change` muestra a la persona un formulario con el cambio descrito por el servidor y solo se guarda si lo acepta; si no, con Open WebUI el servidor comprueba que el «sí» llega en un mensaje posterior; con agentes y stdio, la confirmación es la aprobación de herramientas del propio cliente.
 - BookStack no permite guardar de forma condicional: la revisión se comprueba justo antes de guardar, y si alguien edita en ese mismo instante, se detecta después y se avisa.
 - Un filtro rechaza guardar contraseñas y secretos. Es una red de seguridad: una contraseña débil sin etiqueta puede pasar.
 - El registro del servidor no guarda contenido de páginas; solo `report_missing_doc` guarda el tema de la pregunta sin respuesta, para el equipo de documentación.

@@ -874,7 +874,7 @@ test('Escritura: si el capítulo se crea y la página se rechaza, repetir no cre
   const {change_id} = await w.proposeNewPage({...alta, chapter_name: 'WiFi', create_chapter: true});
   await assert.rejects(
     w.apply({change_id, confirmed: true}),
-    e => e.code === 'PARTIAL' && /«WiFi» sí se ha creado/.test(e.message),
+    e => e.code === 'PARTIAL' && /Sí se ha creado el capítulo «WiFi»/.test(e.message),
   );
   api.estado.fallo = null;
   assert.equal((await w.apply({change_id, confirmed: true})).aplicado, true);
@@ -1331,4 +1331,42 @@ test('Ticket: el patrón tiene que cumplirse con el ticket entero', async () => 
   const w = new WriteService(fakeApi(), cfg({ticket_pattern: 'OPS-[0-9]+'}));
   assert.equal(w.checkTicket('OPS-7'), 'OPS-7');
   assert.throws(() => w.checkTicket('texto OPS-7 falso'), {code: 'INVALID_TICKET'});
+});
+
+test('Formulario del cliente: la persona acepta en el mismo mensaje y queda anotado; el texto lo pone el servidor', async () => {
+  const api = apiAltas(),
+    log = [];
+  const w = new WriteService(api, cfg(), e => log.push(e));
+  const origin = {mensaje: 'm1', chat: 'c1'};
+  const {change_id} = await w.proposeNewPage(
+    {...alta, chapter_name: 'WiFi', create_chapter: true},
+    undefined,
+    'ana@x',
+    origin,
+  );
+  assert.match(
+    await w.describeForConfirmation(change_id, 'ana@x'),
+    /Página nueva «Página nueva» en .*«WiFi» \(capítulo nuevo\)/,
+  );
+  await assert.rejects(w.describeForConfirmation(change_id, 'otro@x'), {code: 'ACCESS_DENIED'});
+  await assert.rejects(w.applyChanges({change_id, confirmed: true}, undefined, 'ana@x', origin), {
+    code: 'NOT_CONFIRMED',
+  });
+  const r = await w.applyChanges({change_id, confirmed: true}, undefined, 'ana@x', {...origin, verificada: true});
+  assert.equal(r.aplicado, true);
+  assert.ok(log.every(e => e.confirmacion === 'formulario del cliente'));
+});
+
+test('Formulario de una modificación: dice en palabras qué cambia, no el nombre interno de la operación', async () => {
+  const w = new WriteService(fakeApi(), cfg());
+  const r = await w.proposeUpdate({
+    changelog: {cambio: 'Nota', ticket: 'CHG1'},
+    page_id: 5,
+    operations: [
+      {op: 'append_to_section', heading: 'Reglas', markdown: 'Nota: revisar en enero.', formato_libre: true},
+    ],
+  });
+  const text = await w.describeForConfirmation(r.change_id, null);
+  assert.match(text, /Añade en la sección «Reglas»: «.*revisar en enero/);
+  assert.doesNotMatch(text, /append_to_section|registro_de_cambios/);
 });

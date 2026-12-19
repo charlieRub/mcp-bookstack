@@ -760,3 +760,35 @@ test('Embeddings: una respuesta enorme sin Content-Length se corta y la búsqued
     globalThis.fetch = realFetch;
   }
 });
+
+test('Página corta pero buena: si es la que mejor coincide sigue arriba; solo cede ante otras igual de buenas', async () => {
+  const largo = 'Texto general de administración de sistemas Linux con muchos detalles. '.repeat(12);
+  const pages = {
+    1: {
+      id: 1,
+      name: 'Instalar el agente de Zabbix en Linux',
+      book_id: 9,
+      updated_at: 'a',
+      markdown: '# Agente Zabbix\n\n1. `apt install zabbix-agent2`',
+    },
+    2: {
+      id: 2,
+      name: 'Servicios Linux',
+      book_id: 9,
+      updated_at: 'a',
+      markdown: `# Servicios Linux\n\n## Diagnóstico\n\nAlta de servicios y agente de registros. ${largo}`,
+    },
+    3: {
+      id: 3,
+      name: 'Red Linux',
+      book_id: 9,
+      updated_at: 'a',
+      markdown: `# Red Linux\n\n## DNS\n\nAlta de host en el DNS. ${largo}`,
+    },
+  };
+  const ix = new SectionIndex(fakeApi(pages), cfg);
+  await ix.refresh();
+  assert.equal(ix.pages.get(1).thin, true);
+  const r = await ix.search('Zabbix alta de host agente Linux');
+  assert.equal(r.results[0].id, 1, 'la página de Zabbix, aunque corta, va primera');
+});

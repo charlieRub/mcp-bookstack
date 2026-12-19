@@ -153,14 +153,17 @@ More on agents, stdio and unattended use in [docs/AGENTES.md](docs/AGENTES.md).
 | `search` | Section-level search with sources, plus `cobertura`: which parts of the question are not documented | read |
 | `read_page` | Reads one page, or up to four at once, with the pages it links to | read |
 | `list_content` | Books, chapters and pages, to browse when a search is not enough | read |
+| `wiki_map` | The wiki tree (shelves → books → chapters) with what is editable and where similar pages are, so the model can decide where something new goes | read |
 | `get_image` | Returns a screenshot from a page, for vision models | read, opt-in |
 | `read_container`, `recent_changes`, `health` | A whole chapter, latest changes, server status | read, opt-in |
 | `report_missing_doc` | Records a question the wiki could not answer, for the documentation team | log |
 | `propose_page_update` | Prepares a change: add a table row, replace text, add or replace a section, rename, move, tags | write |
-| `propose_new_page` | Prepares a new page or chapter | write |
+| `propose_new_page` | Prepares a new page, chapter, book or shelf (or a page with its new chapter and book in one proposal) | write |
 | `apply_change` | Saves one or several proposals after the person confirms | write |
 
-The model sees only the read tools listed in `BOOKSTACK_TOOLS`, and the write tools only when `BOOKSTACK_WRITE_BOOKS` is set.
+The model sees only the read tools listed in `BOOKSTACK_TOOLS`, and the write tools only when `BOOKSTACK_WRITE_BOOKS`, `BOOKSTACK_WRITE_SHELVES` or `BOOKSTACK_WRITE_ALL` is set.
+
+**Where new content goes.** `wiki_map` gives the model the facts; the model picks the place (an existing chapter on the topic, a new chapter in the right book, or a new book) and the person confirms or changes it. The server only blocks objective errors: creating a chapter, book or shelf that already exists (ignoring case and accents), or writing outside the allowed scope.
 
 ## How writes work
 
@@ -184,9 +187,9 @@ sequenceDiagram
 
 What the server enforces, whatever the model does:
 
-- **Only allowed books.** Writes outside `BOOKSTACK_WRITE_BOOKS` are refused.
+- **Only allowed books.** Writes outside `BOOKSTACK_WRITE_BOOKS` (or the books on `BOOKSTACK_WRITE_SHELVES`) are refused. Shelves can only be created with `BOOKSTACK_WRITE_ALL`.
 - **No deletion.** There is no delete tool. Removing a large part of a page is refused, and a change that drops table rows is refused unless the model states that the person asked for it.
-- **Confirmation in a later message.** With Open WebUI (user headers on) the server checks that the "yes" arrives in a later message than the proposal. With agents and stdio clients it relies on the client's own tool approval. A proposal can only be applied by the person who asked for it and expires after 15 minutes.
+- **Confirmation by the person.** If the client supports MCP forms (elicitation; Open WebUI does), `apply_change` shows the person a form describing the change in the server's own words, and only an accepted form saves anything: the model cannot answer it. Otherwise, with Open WebUI (user headers on) the server checks that the "yes" arrives in a later message than the proposal. With agents and stdio clients it relies on the client's own tool approval. A proposal can only be applied by the person who asked for it and expires after 15 minutes.
 - **No lost updates.** The revision is checked again right before saving: if the page changed since the proposal, nothing is written. Writes to the same page are serialised. BookStack has no conditional save, so an edit made in that same instant is detected afterwards and reported.
 - **No secrets in the wiki.** Text that looks like a password, key or token is refused.
 - **Dry run.** `BOOKSTACK_WRITE_DRY_RUN=true` prepares proposals but never saves them.
@@ -212,6 +215,8 @@ Only three settings are required. The most common ones:
 | `MCP_BEARER_TOKEN` | required for HTTP | Token clients must send (32+ characters) |
 | `MCP_ALLOWED_HOSTS` | `mcp-bookstack:8765,localhost:8765,127.0.0.1:8765` | Host names clients use to reach the server |
 | `BOOKSTACK_WRITE_BOOKS` | empty (read-only) | Book IDs where writing is allowed |
+| `BOOKSTACK_WRITE_SHELVES` | empty | Shelf IDs: their books are writable and new books can be created there |
+| `BOOKSTACK_WRITE_ALL` | `false` | Write wherever the BookStack user may, including new shelves |
 | `BOOKSTACK_TICKET_PATTERN` | empty (ticket optional) | Regular expression a ticket must match |
 | `BOOKSTACK_TOOLS` | all read tools | Read tools the model sees |
 | `EMBED_URL`, `EMBED_MODEL` | off | Optional semantic search with any OpenAI-compatible or Ollama embeddings endpoint |

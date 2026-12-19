@@ -25,7 +25,7 @@ test('MCP real: herramientas compactas, lectura, prompts y recursos de más de 5
   const c = await spawnClient(mock.url);
   try {
     const {tools} = await c.client.listTools();
-    assert.equal(tools.length, 8);
+    assert.equal(tools.length, 9);
     assert(tools.some(t => t.name === 'get_image'));
     assert(!JSON.stringify(tools).includes('exclusiveMinimum'));
     assert(

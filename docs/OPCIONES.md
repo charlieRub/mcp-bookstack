@@ -2,7 +2,7 @@
 
 > Generado por `npm run docs:options` desde `src/config.mjs`. No lo edites a mano: un test comprueba que coincide.
 
-Hay 62 opciones, pero solo **tres son obligatorias**: `BOOKSTACK_URL`, `BOOKSTACK_TOKEN_ID` y `BOOKSTACK_TOKEN_SECRET`. Los demás valores por defecto son los que mejor resultado dieron en las pruebas.
+Hay 65 opciones, pero solo **tres son obligatorias**: `BOOKSTACK_URL`, `BOOKSTACK_TOKEN_ID` y `BOOKSTACK_TOKEN_SECRET`. Los demás valores por defecto son los que mejor resultado dieron en las pruebas.
 
 Se pueden dar como variables de entorno o en un JSON con permisos 600 (`BOOKSTACK_CONFIG_FILE`) usando el nombre de la columna «En el JSON». Si están en los dos sitios, gana la variable.
 
@@ -25,10 +25,13 @@ Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (
 
 | Variable | En el JSON | Por defecto | Valores | Para qué sirve |
 |---|---|---|---|---|
-| `BOOKSTACK_TOOLS` | `enabled_tools` | todas | search, read_page, get_image, list_content, read_container, recent_changes, health | Herramientas de lectura que ve el modelo. Recomendado: search,read_page,list_content. |
+| `BOOKSTACK_TOOLS` | `enabled_tools` | todas | search, read_page, get_image, list_content, read_container, wiki_map, recent_changes, health | Herramientas de lectura que ve el modelo. Recomendado: search,read_page,list_content, y wiki_map si se escribe. |
 | `BOOKSTACK_WRITE_BOOKS` | `write_books` | vacío | IDs separados por comas | Libros donde se puede escribir. Vacío = solo lectura. |
-| — | `write_enabled` | `false` | true / false | Solo en el archivo JSON; con variables se activa al indicar BOOKSTACK_WRITE_BOOKS. |
+| `BOOKSTACK_WRITE_SHELVES` | `write_shelves` | vacío | IDs separados por comas | Estantes donde se puede escribir: sus libros se pueden editar y se pueden crear libros nuevos en ellos. |
+| `BOOKSTACK_WRITE_ALL` | `write_all` | `false` | true / false | Escribir en cualquier libro que permitan los permisos del usuario de BookStack, y crear estantes. El límite lo ponen los roles de BookStack. |
+| — | `write_enabled` | `false` | true / false | Solo en el archivo JSON; con variables se activa al indicar BOOKSTACK_WRITE_BOOKS, BOOKSTACK_WRITE_SHELVES o BOOKSTACK_WRITE_ALL. |
 | `BOOKSTACK_WRITE_DRY_RUN` | `write_dry_run` | `false` | true / false | Ensayo: propone cambios pero nunca los guarda. |
+| `BOOKSTACK_CONFIRM_FORM` | `confirm_form` | `true` | true / false | Si el cliente admite formularios MCP (elicitation, p. ej. Open WebUI), apply_change pide a la persona que acepte el cambio en uno. |
 | `BOOKSTACK_WRITE_AUTHOR` | `write_author` | — | hasta 80 caracteres | Autor del registro de cambios si no llega el usuario. |
 | `BOOKSTACK_WRITE_MAX_CHARS` | `write_max_chars` | `100000` | 200–500000 | Tamaño máximo del texto de un cambio. |
 | `BOOKSTACK_TICKET_PATTERN` | `ticket_pattern` | — | hasta 200 caracteres | Formato obligatorio del ticket, como expresión regular que debe cumplir el ticket entero (p. ej. [A-Z]+-[0-9]+). Usa un patrón sencillo: se evalúa con cada propuesta. Vacío = el ticket es opcional y libre. |
@@ -53,7 +56,7 @@ Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (
 | `INDEX_BOOK_CONTEXT` | `index_book_context` | `true` | true / false | El nombre del libro y del capítulo cuentan en la búsqueda. |
 | `INDEX_SKIP_META` | `index_skip_meta` | `true` | true / false | No indexa las secciones «Registro de cambios». |
 | `THIN_PAGE_CHARS` | `thin_page_chars` | `300` | 0–5000 | Por debajo de este tamaño, una página se considera pobre. |
-| `THIN_PAGE_PENALTY` | `thin_page_penalty` | `0.5` | 0–1 | Factor que baja las páginas pobres (1 = no bajarlas). |
+| `THIN_PAGE_PENALTY` | `thin_page_penalty` | `0.5` | 0–1 | Cuánto bajan las páginas pobres: su puesto en cada lista se divide por este factor (0,5 = el doble de abajo, pero la que mejor coincide sigue primera; 1 = no bajarlas; 0 = no mostrarlas). |
 | `PER_PAGE_CAP` | `per_page_cap` | `3` | 1–10 | Secciones como máximo de cada página. |
 | `FIRST_PAGE_CAP` | `first_page_cap` | `4` | 1–10 | Secciones como máximo de la primera página. |
 | `SECTION_CHARS` | `section_chars` | `1800` | 400–8000 | Caracteres de cada sección enviados al modelo; si se recorta, se avisa. |
@@ -111,7 +114,7 @@ Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (
 |---|---|
 | `BOOKSTACK_CONFIG_FILE` | JSON de configuración con permisos 600. |
 | `BOOKSTACK_PROFILE` | `local`: menos texto por llamada (5 resultados, 3000 caracteres) para modelos pequeños en CPU. |
-| `MCP_HOST`, `MCP_PORT` | Escucha del modo `--http` (`0.0.0.0`, `8765`). |
+| `MCP_HOST`, `MCP_PORT` | Escucha del modo `--http` (`127.0.0.1`, `8765`; la imagen Docker usa `0.0.0.0`). |
 | `MCP_BEARER_TOKEN` o `MCP_BEARER_TOKEN_FILE` | Token que debe presentar el cliente (32 caracteres o más). |
 | `MCP_ALLOWED_HOSTS` | Cabeceras `Host` admitidas, separadas por comas. |
 | `BOOKSTACK_HTTP_CONFIG_FILE` | Alternativa a las cuatro anteriores en un JSON. |

@@ -5,6 +5,7 @@ import {toNodeHandler} from '@modelcontextprotocol/node';
 import {BookStackApi} from './bookstack-api.mjs';
 import {SectionIndex} from './search-index.mjs';
 import {createServer} from './server.mjs';
+import {WikiStructure} from './structure.mjs';
 import {createProposalStore} from './proposal-store.mjs';
 
 /** Cuerpo máximo de una petición: 64 KiB, y con escritura lo que quepa en un cambio de write_max_chars. */
@@ -32,8 +33,9 @@ export function createMcpHttpHandler(config, {audit, auditRequest = audit, maxAc
   const api = new BookStackApi(config);
   const index = config.index_enabled ? new SectionIndex(api, config, audit).start() : undefined;
   const store = createProposalStore();
+  const structure = new WikiStructure(api, config, index); // compartida: su caché sirve a todas las peticiones
   const handlerOptions = {maxRequestBodySize: maxBodyBytes(config), onerror: () => {}};
-  const handler = createMcpHandler(() => createServer(config, {api, index, store, audit: auditRequest}), {
+  const handler = createMcpHandler(() => createServer(config, {api, index, store, structure, audit: auditRequest}), {
     legacy: 'stateless',
     ...handlerOptions,
   });

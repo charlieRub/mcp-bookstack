@@ -63,7 +63,8 @@ export const sameConversation = (a, b) =>
 export const targetOf = p => {
   if (p.kind === 'update') return `pagina:${p.page_id}`;
   if (p.kind === 'update_chapter') return `capitulo:${p.chapter_id}`;
-  return `nueva:${String(p.name ?? '')
+  const prefix = p.kind === 'create_book' ? 'libro-nuevo:' : p.kind === 'create_shelf' ? 'estante-nuevo:' : '';
+  return `nueva:${prefix}${String(p.name ?? '')
     .normalize('NFD')
     .replace(/\p{M}/gu, '')
     .toLowerCase()
@@ -71,9 +72,19 @@ export const targetOf = p => {
     .trim()}`;
 };
 
-/** Qué bloquea cada propuesta. Crear bloquea el libro, para no duplicar nombres. */
-export const lockKeysOf = p => [
-  ...(p.page_id ? [`pagina:${p.page_id}`] : []),
-  ...(p.kind === 'update_chapter' ? [`capitulo:${p.chapter_id}`] : []),
-  ...(p.kind.startsWith('create') || p.create_chapter_name ? [`libro:${p.book_id}`] : []),
-];
+/**
+ * Qué bloquea cada propuesta. Crear bloquea el libro, para no duplicar nombres; crear un libro o un estante
+ * bloquea la lista de libros o de estantes, y colocar un libro bloquea su estante (su lista se reescribe entera).
+ */
+export const lockKeysOf = p => {
+  const newBook = p.kind === 'create_book' || Boolean(p.create_book_name);
+  const newInBook = !newBook && p.kind !== 'create_shelf' && (p.kind.startsWith('create') || p.create_chapter_name);
+  return [
+    ...(p.page_id ? [`pagina:${p.page_id}`] : []),
+    ...(p.kind === 'update_chapter' ? [`capitulo:${p.chapter_id}`] : []),
+    ...(newInBook ? [`libro:${p.book_id}`] : []),
+    // Todas las altas de libros comparten clave: así dos libros nuevos no reescriben a la vez la lista de un estante.
+    ...(newBook ? ['libros'] : []),
+    ...(p.kind === 'create_shelf' || p.create_shelf_name ? ['estantes'] : []),
+  ];
+};

@@ -9,6 +9,7 @@ import {startHttps} from './https.mjs';
 import {startHttpBearer} from './http-bearer.mjs';
 import {describeConfig, loadConfig} from './config.mjs';
 import {createServer} from './server.mjs';
+import {WikiStructure} from './structure.mjs';
 import {createProposalStore} from './proposal-store.mjs';
 import {maxBodyBytes} from './mcp-handler.mjs';
 import {AppError, writeLog, publicError} from './errors.mjs';
@@ -18,7 +19,7 @@ function httpFromEnv(env) {
   const port = Number(env.MCP_PORT || 8765);
   const hosts = env.MCP_ALLOWED_HOSTS || ['mcp-bookstack', 'localhost', '127.0.0.1'].map(h => `${h}:${port}`).join(',');
   return {
-    host: env.MCP_HOST || '0.0.0.0',
+    host: env.MCP_HOST || '127.0.0.1', // la imagen Docker fija 0.0.0.0; fuera de ella, solo local salvo que se pida
     port,
     ...(env.MCP_BEARER_TOKEN ? {bearer_token: env.MCP_BEARER_TOKEN} : {}),
     ...(env.MCP_BEARER_TOKEN_FILE ? {bearer_token_file: env.MCP_BEARER_TOKEN_FILE} : {}),
@@ -42,7 +43,8 @@ function startStdio(config) {
   const index =
     config.stdio_index && config.index_enabled ? new SectionIndex(api, config, writeLog).start() : undefined;
   const store = createProposalStore();
-  const handle = serveStdio(() => createServer(config, {api, index, store}), {
+  const structure = new WikiStructure(api, config, index);
+  const handle = serveStdio(() => createServer(config, {api, index, store, structure}), {
     transport: new StdioServerTransport(process.stdin, process.stdout, {maxBufferSize: maxBodyBytes(config)}),
     onerror: () => writeLog({event: 'protocol_error'}),
   });

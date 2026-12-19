@@ -15,6 +15,7 @@ import {
   changelogLine,
   cleanBook,
   cleanChapter,
+  cleanHeading,
   describeChange,
   mergeTags,
   normalizeLineBreaks,
@@ -24,16 +25,94 @@ import {
   tagsText,
 } from './markdown-edit.mjs';
 import {findSecret} from './secrets.mjs';
+import {WikiStructure} from './structure.mjs';
 
 const MAX_PENDING = 100;
 const MAX_CHANGES_PER_APPLY = 5; // un «sí» que confirma un cambio repartido en varias páginas
 // Errores tras los que no se sabe si BookStack llegó a guardar: no se puede repetir a ciegas.
 const UNCERTAIN_ERRORS = new Set(['TIMEOUT', 'UPSTREAM_UNAVAILABLE', 'UPSTREAM_ERROR', 'BAD_RESPONSE']);
 
+/**
+ * Nombres que se solapan con uno nuevo: uno contiene al otro, o comparten la mayoría de palabras con significado.
+ * Sirve para avisar («ya hay un capítulo VLANs»), nunca para bloquear.
+ */
+const STOP = new Set([
+  'de',
+  'del',
+  'la',
+  'las',
+  'el',
+  'los',
+  'y',
+  'en',
+  'para',
+  'con',
+  'por',
+  'una',
+  'uno',
+  'un',
+  'the',
+  'and',
+  'of',
+  'for',
+]);
+const wordsOf = s =>
+  fold(s)
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(w => w.length > 1 && !STOP.has(w));
+/** Lo que añade una operación, tal como la pidió el modelo. */
+const addedText = op => op.markdown ?? op.replace ?? (op.row ? op.row.join(' | ') : undefined);
+
+/** Los cambios de una modificación en palabras, para el formulario de confirmación. */
+function describeOps(preview) {
+  const short = v =>
+    `«${cut(
+      String(v ?? '')
+        .replace(/\s+/g, ' ')
+        .trim(),
+      110,
+    )}»`;
+  const added = v => short(v.nuevo ?? v.despues);
+  const where = v => (v.seccion ? ` en la sección «${v.seccion}»` : '');
+  const text = {
+    replace_text: v => `Cambia ${short(v.antes)} por ${added(v)}`,
+    append_to_section: v => `Añade${where(v)}: ${added(v)}`,
+    add_section: v => `Añade la sección: ${added(v)}`,
+    replace_section: v => `Reescribe${where(v) || ' una sección'}: ${added(v)}`,
+    add_table_row: v => `Añade una fila${where(v)}: ${added(v)}`,
+    append: v => `Añade al final: ${added(v)}`,
+    renombrar_pagina: v => `Cambia el título a ${short(v.despues)}`,
+    mover_a_capitulo: v => `La mueve al capítulo ${short(v.despues)}`,
+    crear_y_mover_a_capitulo: v => `La mueve al capítulo nuevo ${short(v.despues)}`,
+    etiquetas: v => `Etiquetas: ${short(v.despues)}`,
+  };
+  return preview
+    .filter(v => text[v.operacion])
+    .slice(0, 6)
+    .map(v => text[v.operacion](v));
+}
+
+export function similarNames(name, items, max = 3) {
+  const w = fold(name);
+  const mine = new Set(wordsOf(name));
+  return items
+    .filter(x => {
+      const o = fold(x.name);
+      if (!o || o === w) return false;
+      if ((o.length >= 4 && w.includes(o)) || (w.length >= 4 && o.includes(w))) return true;
+      const theirs = wordsOf(x.name);
+      const shared = theirs.filter(t => mine.has(t)).length;
+      return shared > 0 && shared >= Math.ceil(Math.min(mine.size, theirs.length) * 0.6);
+    })
+    .slice(0, max)
+    .map(x => ({id: x.id, name: x.name}));
+}
+
 // ---------------------------------------------------------------- Servicio
 export class WriteService {
-  constructor(api, config, audit = () => {}, {store = createProposalStore(), index = null} = {}) {
+  constructor(api, config, audit = () => {}, {store = createProposalStore(), index = null, structure} = {}) {
     Object.assign(this, {api, config, audit, index}, store);
+    this.structure = structure ?? new WikiStructure(api, config, index);
   }
 
   checkEnabled() {
@@ -66,7 +145,12 @@ export class WriteService {
     }
   }
 
+  /** Libros donde se puede escribir, con su nombre. Con solo BOOKSTACK_WRITE_BOOKS no hace falta leer la estructura. */
   async allowedBooks(signal) {
+    if (this.config.write_all || this.config.write_shelves?.length) {
+      const [{books}, sc] = await Promise.all([this.structure.load(signal), this.structure.scope(signal)]);
+      return books.filter(b => sc.all || sc.books.has(b.id)).map(b => ({id: b.id, nombre: b.name}));
+    }
     if (!this.books) {
       this.books = await Promise.all(
         this.config.write_books.map(id =>
@@ -80,8 +164,11 @@ export class WriteService {
     return this.books;
   }
 
-  async allowed(bookId, signal) {
-    if (!this.config.write_books.includes(bookId)) {
+  /** fresh: al aplicar, los estantes de BOOKSTACK_WRITE_SHELVES se leen en el acto y no de la caché. */
+  async allowed(bookId, signal, {fresh = false} = {}) {
+    if (!(await this.structure.canWriteBook(bookId, signal, {fresh}))) {
+      if (this.config.write_all)
+        throw new AppError('WRITE_NOT_ALLOWED', `No se permite escribir en el libro ${bookId}.`);
       const list = (await this.allowedBooks(signal)).map(b => `${b.id} «${b.nombre}»`).join(', ');
       throw new AppError(
         'WRITE_NOT_ALLOWED',
@@ -94,7 +181,7 @@ export class WriteService {
     if (book_id) return book_id;
     const allowed = await this.allowedBooks(signal);
     if (!book_name) {
-      if (this.config.write_books.length === 1) return this.config.write_books[0];
+      if (allowed.length === 1) return allowed[0].id;
       throw new AppError(
         'INVALID',
         `Indica el libro. Libros donde se puede escribir: ${allowed.map(b => `${b.id} «${b.nombre}»`).join(', ')}.`,
@@ -132,11 +219,16 @@ export class WriteService {
     if (!chapter_name) return null;
     const rawName = cleanChapter(chapter_name);
     if (!rawName) throw new AppError('INVALID', 'El nombre del capítulo no puede estar vacío.');
-    const books = book_id ? [book_id] : this.config.write_books;
+    const allowed = book_id ? null : await this.allowedBooks(signal);
     const bookChapters = [];
-    for (const b of books) {
-      const list = (await this.api.get('chapters', {'filter[book_id]': b, count: 500}, {signal}))?.data ?? [];
-      for (const c of list) if (c.book_id === undefined || c.book_id === b) bookChapters.push(c);
+    if (!book_id && this.config.write_all) {
+      // Todos los libros: los capítulos salen de la estructura en caché, no de una llamada por libro.
+      bookChapters.push(...(await this.structure.load(signal)).chapters);
+    } else {
+      for (const b of book_id ? [book_id] : allowed.map(x => x.id)) {
+        const list = (await this.api.get('chapters', {'filter[book_id]': b, count: 500}, {signal}))?.data ?? [];
+        for (const c of list) if (c.book_id === undefined || c.book_id === b) bookChapters.push(c);
+      }
     }
     const w = fold(rawName);
     const exact = bookChapters.filter(c => fold(c.name) === w);
@@ -154,10 +246,14 @@ export class WriteService {
       };
     }
     if (hits.length === 0 && create_chapter) {
-      const targetBook = book_id ?? (this.config.write_books.length === 1 ? this.config.write_books[0] : null);
+      const targetBook = book_id ?? (allowed?.length === 1 ? allowed[0].id : null);
       if (!targetBook)
         throw new AppError('INVALID', 'Para crear un capítulo nuevo indica en qué libro va (book_id o book_name).');
-      return {chapter_id: null, book_id: targetBook, chapter_name: rawName, create_new: true};
+      const similar = similarNames(
+        rawName,
+        bookChapters.filter(c => (c.book_id ?? targetBook) === targetBook),
+      );
+      return {chapter_id: null, book_id: targetBook, chapter_name: rawName, create_new: true, similar};
     }
     throw new AppError(
       'INVALID',
@@ -312,7 +408,13 @@ export class WriteService {
         if (r.filas) this.checkText(r.filas.join('\n'));
         if (op.op === 'replace_text' && op.replace) this.checkText(r.despues);
         lines = r.lines;
-        preview.push({operacion: op.op, seccion: op.heading ?? null, antes: r.antes, despues: r.despues});
+        preview.push({
+          operacion: op.op,
+          seccion: op.heading ?? null,
+          antes: r.antes,
+          despues: r.despues,
+          nuevo: addedText(op),
+        });
       }
       if (newName) preview.push({operacion: 'renombrar_pagina', seccion: null, antes: page.name, despues: newName});
       if (chapterTarget) {
@@ -383,6 +485,7 @@ export class WriteService {
         ...(chapterTarget && !chapterTarget.create_new ? {chapter_id: chapterTarget.chapter_id} : {}),
         ...(chapterTarget?.create_new ? {create_chapter_name: chapterTarget.chapter_name} : {}),
         summary: cut(summary || preview.map(v => v.operacion).join(', '), 170),
+        detalle: describeOps(preview),
       });
       return {
         aplicado: false,
@@ -397,7 +500,7 @@ export class WriteService {
         resumen: analysis.avisos.length
           ? analysis.avisos
           : ['Solo añade contenido; no quita ni cambia nada existente.'],
-        cambios: preview,
+        cambios: preview.map(({nuevo, ...v}) => v),
         ...(converted
           ? {aviso: 'La página está escrita en el editor visual; al aplicar se guardará en Markdown.'}
           : {}),
@@ -463,7 +566,12 @@ export class WriteService {
       }
       const book = await this.resolveBook({book_id, book_name}, signal);
       await this.allowed(book, signal);
-      const dup = await this.findChapterByName(book, cleanName, signal);
+      const siblings =
+        (await this.api.get('chapters', {'filter[book_id]': book, count: 500}, {signal}))?.data?.filter(
+          c => c.book_id === undefined || c.book_id === book,
+        ) ?? [];
+      const dup = siblings.find(c => fold(c.name) === fold(cleanName));
+      const similar = similarNames(cleanName, siblings);
       if (dup) {
         throw new AppError(
           'DUPLICATE',
@@ -486,6 +594,11 @@ export class WriteService {
         estado: 'Propuesta pendiente de confirmación: el capítulo todavía no existe.',
         change_id: id,
         nuevo_capitulo: {nombre: cleanName, libro: book, ...(description ? {descripcion: description} : {})},
+        ...(similar.length
+          ? {
+              aviso: `El libro ya tiene capítulos de nombre parecido: ${similar.map(c => `${c.id} «${c.name}»`).join(', ')}. Pregunta a la persona si no debería ir en uno de ellos antes de crear otro.`,
+            }
+          : {}),
         caduca_en_segundos: Math.round(this.config.proposal_ttl_ms / 1000),
         modo_prueba: this.config.write_dry_run,
         siguiente_paso:
@@ -494,8 +607,184 @@ export class WriteService {
     });
   }
 
+  /**
+   * Estante donde irá un libro nuevo. Si no existe y create_shelf=true, se creará con la misma propuesta
+   * (solo con BOOKSTACK_WRITE_ALL). Devuelve {shelf_id} o {create_shelf_name}, o null si el libro va sin estante.
+   */
+  async resolveShelf({shelf_id, shelf_name, create_shelf = false}, signal) {
+    const sc = await this.structure.scope(signal);
+    if (!shelf_id && !shelf_name) {
+      if (sc.all) return null;
+      const list = [...sc.shelves];
+      if (list.length === 1) return {shelf_id: list[0]};
+      throw new AppError(
+        'INVALID',
+        list.length
+          ? `Indica en qué estante va el libro nuevo (shelf_id o shelf_name). Estantes donde se pueden crear libros: ${list.join(', ')}. wiki_map los muestra con su nombre.`
+          : 'Este servidor no permite crear libros: no hay estantes configurados en BOOKSTACK_WRITE_SHELVES. Dile a la persona que lo pida al administrador o que lo cree en BookStack.',
+      );
+    }
+    const found = await this.structure.findShelf({shelf_id, shelf_name}, signal);
+    if (found) {
+      if (!(await this.structure.canWriteShelf(found.id, signal)))
+        throw new AppError(
+          'WRITE_NOT_ALLOWED',
+          `No se pueden crear libros en el estante ${found.id} «${found.name}». wiki_map indica en qué estantes sí (se_pueden_crear_libros).`,
+        );
+      return {shelf_id: found.id, shelf_name: found.name};
+    }
+    if (shelf_id) throw new AppError('NOT_FOUND', `No existe el estante ${shelf_id} o no es visible.`);
+    if (!create_shelf)
+      throw new AppError(
+        'INVALID',
+        `No hay ningún estante «${shelf_name}». Si la persona quiere crearlo, repite con create_shelf=true; si no, elige uno de los que muestra wiki_map.`,
+      );
+    if (!sc.all)
+      throw new AppError(
+        'WRITE_NOT_ALLOWED',
+        'Este servidor no permite crear estantes (solo con BOOKSTACK_WRITE_ALL). Propón el libro en un estante que ya exista.',
+      );
+    const name = cleanHeading(shelf_name);
+    if (name.length < 2) throw new AppError('INVALID', 'Indica un nombre válido para el estante.');
+    return {create_shelf_name: name};
+  }
+
+  /**
+   * Un libro nuevo no puede llamarse igual que otro del mismo estante (o de los libros sin estante, si va sin él).
+   * Los de igual nombre en otros estantes y los de nombre parecido se devuelven para avisar, no se bloquean.
+   */
+  async checkNewBookName(name, shelf, signal) {
+    const {books, shelves} = await this.structure.load(signal);
+    const shelved = new Set(shelves.flatMap(x => x.books));
+    const siblings = shelf?.shelf_id
+      ? new Set(shelves.find(x => x.id === shelf.shelf_id)?.books ?? [])
+      : shelf?.create_shelf_name
+        ? new Set()
+        : new Set(books.filter(b => !shelved.has(b.id)).map(b => b.id));
+    const same = books.filter(b => fold(b.name) === fold(name));
+    const dup = same.find(b => siblings.has(b.id));
+    if (dup)
+      throw new AppError(
+        'DUPLICATE',
+        `Ya existe el libro «${dup.name}» (id ${dup.id}) en ese estante. Usa ese libro (book_id=${dup.id}) en vez de crear otro.`,
+      );
+    return [...same.map(b => ({id: b.id, name: b.name})), ...similarNames(name, books)].slice(0, 3);
+  }
+
+  /** Libro nuevo, y su estante si también es nuevo. */
+  proposeBook(
+    {name, description, tags, shelf_id, shelf_name, create_shelf, summary, ticket},
+    signal,
+    owner = null,
+    origin = {},
+  ) {
+    return this.withRollbackOnError({owner, ...origin, target: targetOf({kind: 'create_book', name})}, async () => {
+      this.checkEnabled();
+      const tk = this.checkTicket(ticket);
+      const cleanName = cleanBook(name);
+      if (!cleanName || cleanName.length < 2) throw new AppError('INVALID', 'Indica un nombre válido para el libro.');
+      this.checkText([cleanName, description ?? '', summary ?? '', tagsText(tags), shelf_name ?? ''].join('\n'));
+      const shelf = await this.resolveShelf({shelf_id, shelf_name, create_shelf}, signal);
+      const similar = await this.checkNewBookName(cleanName, shelf, signal);
+      const id = this.store({
+        owner,
+        ...origin,
+        kind: 'create_book',
+        ticket: tk,
+        name: cleanName,
+        description: description ?? '',
+        tags: tags ? mergeTags([], tags) : [],
+        ...(shelf ?? {}),
+        summary: cut(summary || 'Libro creado vía asistente', 170),
+      });
+      return {
+        aplicado: false,
+        estado: 'Propuesta pendiente de confirmación: el libro todavía no existe.',
+        change_id: id,
+        nuevo_libro: {
+          nombre: cleanName,
+          ...(description ? {descripcion: description} : {}),
+          estante: shelf?.create_shelf_name
+            ? {nombre: shelf.create_shelf_name, nuevo: true}
+            : shelf
+              ? {id: shelf.shelf_id, ...(shelf.shelf_name ? {nombre: shelf.shelf_name} : {})}
+              : 'sin estante',
+        },
+        ...(similar.length
+          ? {
+              aviso: `Ya hay libros con nombre igual o parecido en otros sitios: ${similar.map(b => `${b.id} «${b.name}»`).join(', ')}. Pregunta a la persona si el contenido no debería ir en uno de ellos antes de crear otro libro.`,
+            }
+          : {}),
+        caduca_en_segundos: Math.round(this.config.proposal_ttl_ms / 1000),
+        modo_prueba: this.config.write_dry_run,
+        siguiente_paso:
+          'Enseña a la persona dónde quedaría el libro (estante) y pregunta si lo creas. Solo si responde que sí, llama a apply_change con este change_id y confirmed=true.',
+      };
+    });
+  }
+
+  /** Estante nuevo (solo con BOOKSTACK_WRITE_ALL). */
+  proposeShelf({name, description, tags, summary, ticket}, signal, owner = null, origin = {}) {
+    return this.withRollbackOnError({owner, ...origin, target: targetOf({kind: 'create_shelf', name})}, async () => {
+      this.checkEnabled();
+      if (!this.config.write_all)
+        throw new AppError(
+          'WRITE_NOT_ALLOWED',
+          'Este servidor no permite crear estantes (solo con BOOKSTACK_WRITE_ALL). Dile a la persona que lo pida al administrador.',
+        );
+      const tk = this.checkTicket(ticket);
+      const cleanName = cleanHeading(name);
+      if (!cleanName || cleanName.length < 2) throw new AppError('INVALID', 'Indica un nombre válido para el estante.');
+      this.checkText([cleanName, description ?? '', summary ?? '', tagsText(tags)].join('\n'));
+      const {shelves} = await this.structure.load(signal);
+      const dup = shelves.find(x => fold(x.name) === fold(cleanName));
+      if (dup) throw new AppError('DUPLICATE', `Ya existe el estante «${dup.name}» (id ${dup.id}).`);
+      const similar = similarNames(cleanName, shelves);
+      const id = this.store({
+        owner,
+        ...origin,
+        kind: 'create_shelf',
+        ticket: tk,
+        name: cleanName,
+        description: description ?? '',
+        tags: tags ? mergeTags([], tags) : [],
+        summary: cut(summary || 'Estante creado vía asistente', 170),
+      });
+      return {
+        aplicado: false,
+        estado: 'Propuesta pendiente de confirmación: el estante todavía no existe.',
+        change_id: id,
+        nuevo_estante: {nombre: cleanName, ...(description ? {descripcion: description} : {})},
+        ...(similar.length
+          ? {
+              aviso: `Ya hay estantes de nombre parecido: ${similar.map(x => `${x.id} «${x.name}»`).join(', ')}. Pregunta a la persona si no debería ir en uno de ellos.`,
+            }
+          : {}),
+        caduca_en_segundos: Math.round(this.config.proposal_ttl_ms / 1000),
+        modo_prueba: this.config.write_dry_run,
+        siguiente_paso:
+          'Enseña el estante propuesto a la persona y pregunta si lo creas. Solo si responde que sí, llama a apply_change con este change_id y confirmed=true.',
+      };
+    });
+  }
+
   proposeNewPage(
-    {book_id, book_name, chapter_id, chapter_name, create_chapter = false, name, markdown, tags, summary, changelog},
+    {
+      book_id,
+      book_name,
+      create_book = false,
+      shelf_id,
+      shelf_name,
+      create_shelf = false,
+      chapter_id,
+      chapter_name,
+      create_chapter = false,
+      name,
+      markdown,
+      tags,
+      summary,
+      changelog,
+    },
     signal,
     owner = null,
     origin = {},
@@ -503,17 +792,52 @@ export class WriteService {
     return this.withRollbackOnError({owner, ...origin, target: targetOf({kind: 'create', name})}, async () => {
       this.checkEnabled();
       markdown = normalizeLineBreaks(markdown);
-      let book = book_id || book_name ? await this.resolveBook({book_id, book_name}, signal) : undefined;
-      const chap =
-        chapter_id || chapter_name
+      // Libro nuevo (y estante, si hace falta): todo se crea al aplicar, en una sola propuesta.
+      let newBook = null;
+      if (create_book) {
+        const bookName = cleanBook(book_name ?? '');
+        if (book_id || bookName.length < 2)
+          throw new AppError(
+            'INVALID',
+            'Para crear el libro con la página indica su nombre en book_name (sin book_id).',
+          );
+        if (chapter_id)
+          throw new AppError(
+            'INVALID',
+            'Un libro nuevo no tiene capítulos todavía: usa chapter_name con create_chapter=true.',
+          );
+        if (chapter_name && !create_chapter)
+          throw new AppError(
+            'INVALID',
+            'Un libro nuevo no tiene capítulos todavía: añade create_chapter=true para crear el capítulo.',
+          );
+        const shelf = await this.resolveShelf({shelf_id, shelf_name, create_shelf}, signal);
+        newBook = {
+          similarBooks: await this.checkNewBookName(bookName, shelf, signal),
+          create_book_name: bookName,
+          ...(shelf ?? {}),
+        };
+      }
+      let book = newBook
+        ? undefined
+        : book_id || book_name
+          ? await this.resolveBook({book_id, book_name}, signal)
+          : undefined;
+      const chap = newBook
+        ? chapter_name
+          ? {chapter_id: null, book_id: undefined, chapter_name: cleanChapter(chapter_name), create_new: true}
+          : null
+        : chapter_id || chapter_name
           ? await this.resolveChapter({book_id: book, chapter_id, chapter_name, create_chapter}, signal)
           : null;
-      if (chap) {
+      if (chap && !newBook) {
         book = chap.book_id;
         chapter_id = chap.chapter_id;
       }
-      if (!book) book = await this.resolveBook({}, signal);
-      await this.allowed(book, signal);
+      if (!newBook) {
+        if (!book) book = await this.resolveBook({}, signal);
+        await this.allowed(book, signal);
+      }
       this.checkCodeBlocks([], markdown.split('\n'));
       const tk = this.checkTicket(changelog?.ticket);
       this.checkText(
@@ -531,14 +855,14 @@ export class WriteService {
         this.authorOf(owner, origin),
       ).join('\n');
       const matches = await this.findPagesByName(name, signal);
-      const dupSameBook = matches.find(p => p.book_id === book);
+      const dupSameBook = newBook ? null : matches.find(p => p.book_id === book);
       if (dupSameBook)
         throw new AppError(
           'DUPLICATE',
           `Ya existe una página «${name}» en ese libro (id ${dupSameBook.id}); propón una actualización en su lugar.`,
         );
       const dupOther = matches[0];
-      if (dupOther && !this.config.write_books.includes(dupOther.book_id)) {
+      if (dupOther && !(await this.structure.canWriteBook(dupOther.book_id, signal))) {
         throw new AppError(
           'DUPLICATE',
           `Ya existe una página «${name}» (id ${dupOther.id}) en un libro que no se edita desde el asistente. No crees una copia: dile a la persona que pida el cambio al responsable de ese libro.`,
@@ -560,6 +884,13 @@ export class WriteService {
         kind: 'create',
         ticket: tk,
         book_id: book,
+        ...(newBook
+          ? {
+              create_book_name: newBook.create_book_name,
+              shelf_id: newBook.shelf_id,
+              create_shelf_name: newBook.create_shelf_name,
+            }
+          : {}),
         chapter_id: chap?.create_new ? undefined : chapter_id,
         ...(chap?.create_new ? {create_chapter_name: chap.chapter_name} : {}),
         name,
@@ -579,11 +910,26 @@ export class WriteService {
           : {}),
         nueva_pagina: {
           nombre: name,
-          libro: book,
+          libro: newBook ? {nombre: newBook.create_book_name, nuevo: true} : book,
+          ...(newBook?.similarBooks.length
+            ? {
+                aviso_libro: `Ya hay libros de nombre parecido: ${newBook.similarBooks.map(b => `${b.id} «${b.name}»`).join(', ')}. Pregunta a la persona si la página no debería ir en uno de ellos.`,
+              }
+            : {}),
+          ...(newBook?.create_shelf_name
+            ? {estante: {nombre: newBook.create_shelf_name, nuevo: true}}
+            : newBook?.shelf_id
+              ? {estante: {id: newBook.shelf_id, ...(newBook.shelf_name ? {nombre: newBook.shelf_name} : {})}}
+              : {}),
           ...(chap
             ? {capitulo: chap.chapter_name, ...(chap.create_new ? {nuevo_capitulo: true} : {})}
             : {sin_capitulo: true}),
         },
+        ...(chap?.similar?.length
+          ? {
+              aviso_capitulo: `El libro ya tiene capítulos de nombre parecido: ${chap.similar.map(c => `${c.id} «${c.name}»`).join(', ')}. Si la página encaja en uno de ellos, usa ese capítulo (chapter_id) en vez de crear «${chap.chapter_name}». Pregúntaselo a la persona.`,
+            }
+          : {}),
         ...(own.removed
           ? {
               nota_registro:
@@ -631,6 +977,66 @@ export class WriteService {
     return p;
   }
 
+  /**
+   * Texto del formulario de confirmación: qué se va a guardar, dicho por el servidor (no por el modelo).
+   * Comprueba antes que las propuestas existen y son de esta persona.
+   */
+  async describeForConfirmation(change_id, owner, signal) {
+    const ids = [
+      ...new Set(
+        String(change_id)
+          .split(/[\s,;]+/)
+          .filter(Boolean),
+      ),
+    ].slice(0, MAX_CHANGES_PER_APPLY);
+    const proposals = ids.map(id => this.getLiveProposal(id, owner));
+    // Nombres en vez de números: lo que la persona reconoce. Si la wiki no responde, se queda el número.
+    const names = new Map();
+    const nameOf = async (type, id) => {
+      if (!id) return null;
+      const key = `${type}/${id}`;
+      if (!names.has(key))
+        names.set(
+          key,
+          await this.api.get(key, {}, {signal}).then(
+            r => `«${r.name}»`,
+            () => `${{books: 'libro', chapters: 'capítulo', shelves: 'estante'}[type] ?? 'página'} ${id}`,
+          ),
+        );
+      return names.get(key);
+    };
+    const lines = [];
+    for (const p of proposals) {
+      const book = p.create_book_name ? `«${p.create_book_name}» (libro nuevo)` : await nameOf('books', p.book_id);
+      const chapter = p.create_chapter_name
+        ? `«${p.create_chapter_name}» (capítulo nuevo)`
+        : await nameOf('chapters', p.chapter_id);
+      const shelf = p.create_shelf_name
+        ? `estante «${p.create_shelf_name}» (nuevo)`
+        : p.create_book_name && p.shelf_id
+          ? `estante ${await nameOf('shelves', p.shelf_id)}`
+          : null;
+      const where = [shelf, book, chapter].filter(Boolean).join(' › ');
+      const what = {
+        update: async () => `Modificar la página ${await nameOf('pages', p.page_id)}`,
+        create: async () => `Página nueva «${p.name}» en ${where}`,
+        create_chapter: async () => `Capítulo nuevo «${p.name}» en el libro ${book}`,
+        update_chapter: async () => `Modificar el capítulo ${await nameOf('chapters', p.chapter_id)}`,
+        create_book: async () =>
+          `Libro nuevo «${p.name}»${p.shelf_id ? ` en el estante ${await nameOf('shelves', p.shelf_id)}` : ''}`,
+        create_shelf: async () => `Estante nuevo «${p.name}»`,
+      }[p.kind];
+      // Solo hechos del servidor: el resumen del modelo podría contradecirlos (p. ej. un capítulo «nuevo» que ya existía).
+      const detail = p.detalle?.length
+        ? `\n${p.detalle.map(d => `  – ${d}`).join('\n')}`
+        : p.kind === 'update'
+          ? `\n  ${p.summary}`
+          : '';
+      lines.push(`• ${await what()}${p.ticket ? ` [${p.ticket}]` : ''}${detail}`);
+    }
+    return `¿Guardar en BookStack?\n${lines.join('\n')}`;
+  }
+
   /** Otras propuestas vivas de la misma conversación: para confirmar con un solo «sí» un cambio que toca varias páginas. */
   otherPending(requester, exceptId) {
     const now = Date.now();
@@ -643,10 +1049,11 @@ export class WriteService {
   }
 
   /** La propuesta existe, es de esta persona y la persona ha contestado después de verla. */
-  confirmable(change_id, owner, messageId) {
+  /** verified: la persona aceptó en un formulario del cliente (elicitation); no hace falta que conteste en otro mensaje. */
+  confirmable(change_id, owner, messageId, verified = false) {
     const p = this.getLiveProposal(change_id, owner);
     // Si el cliente identifica cada mensaje (Open WebUI), se comprueba que la persona ha contestado después de la propuesta.
-    if (p.mensaje && (!messageId || p.mensaje === messageId)) {
+    if (!verified && p.mensaje && (!messageId || p.mensaje === messageId)) {
       throw new AppError(
         'NOT_CONFIRMED',
         'La persona todavía no ha contestado: la propuesta se ha preparado en este mismo mensaje. Enséñasela, pregunta si la aplicas y TERMINA tu respuesta. Llama a apply_change solo cuando conteste que sí.',
@@ -673,7 +1080,7 @@ export class WriteService {
       throw new AppError('INVALID', `Como mucho ${MAX_CHANGES_PER_APPLY} cambios a la vez.`);
     if (confirmed !== true)
       throw new AppError('NOT_CONFIRMED', 'Falta la confirmación explícita de la persona (confirmed=true).');
-    const proposals = ids.map(id => this.confirmable(id, owner, requester.mensaje));
+    const proposals = ids.map(id => this.confirmable(id, owner, requester.mensaje, requester.verificada));
     // Se reservan todas y se toman todos sus bloqueos a la vez: mientras dura el lote, nadie aplica ni toca esas propuestas.
     for (const p of proposals) p.inFlight = true;
     const keys = [...new Set(proposals.flatMap(lockKeysOf))];
@@ -685,7 +1092,7 @@ export class WriteService {
           const done = [];
           for (const [i, id] of ids.entries()) {
             try {
-              const result = await this.applyProposal(id, proposals[i], signal, owner, requester.mensaje, true);
+              const result = await this.applyProposal(id, proposals[i], signal, owner, requester, true);
               done.push({change_id: id, ...result});
             } catch (e) {
               if (!done.length) throw e;
@@ -723,17 +1130,21 @@ export class WriteService {
     }
   }
 
-  async apply({change_id, confirmed}, signal, owner = null, {mensaje: messageId} = {}) {
+  async apply({change_id, confirmed}, signal, owner = null, requester = {}) {
     this.checkEnabled();
     if (confirmed !== true)
       throw new AppError('NOT_CONFIRMED', 'Falta la confirmación explícita de la persona (confirmed=true).');
-    const p = this.confirmable(change_id, owner, messageId);
-    return this.applyProposal(change_id, p, signal, owner, messageId, false);
+    const p = this.confirmable(change_id, owner, requester.mensaje, requester.verificada);
+    return this.applyProposal(change_id, p, signal, owner, requester, false);
   }
 
   /** Guarda una propuesta ya comprobada. locked: quien llama ya tiene sus bloqueos (lote de apply_change). */
-  async applyProposal(change_id, p, signal, owner, messageId, locked) {
-    const confirmation = p.mensaje && messageId ? 'en otro mensaje' : 'declarada por el modelo';
+  async applyProposal(change_id, p, signal, owner, {mensaje: messageId, verificada} = {}, locked = false) {
+    const confirmation = verificada
+      ? 'formulario del cliente'
+      : p.mensaje && messageId
+        ? 'en otro mensaje'
+        : 'declarada por el modelo';
     const record = details =>
       this.audit({
         event: 'bookstack_write',
@@ -745,18 +1156,30 @@ export class WriteService {
       });
     p.inFlight = true;
     try {
-      await this.allowed(p.book_id, signal);
+      if (p.kind === 'create_shelf') {
+        if (!this.config.write_all) throw new AppError('WRITE_NOT_ALLOWED', 'Ya no se permite crear estantes.');
+      } else if (p.kind === 'create_book' || p.create_book_name) {
+        if (p.shelf_id && !(await this.structure.canWriteShelf(p.shelf_id, signal)))
+          throw new AppError('WRITE_NOT_ALLOWED', `Ya no se pueden crear libros en el estante ${p.shelf_id}.`);
+      } else await this.allowed(p.book_id, signal, {fresh: true});
       if (this.config.write_dry_run) {
         this.pending.delete(change_id);
         return {aplicado: false, modo_prueba: true, mensaje: 'Modo prueba: el cambio no se ha escrito.'};
       }
       const save = () =>
-        p.kind.endsWith('chapter') ? this.saveChapter(p, record, signal) : this.savePage(p, record, signal);
+        p.kind === 'create_shelf'
+          ? this.saveShelf(p, record, signal)
+          : p.kind === 'create_book'
+            ? this.saveBook(p, record, signal)
+            : p.kind.endsWith('chapter')
+              ? this.saveChapter(p, record, signal)
+              : this.savePage(p, record, signal);
       const result = locked ? await save() : await this.runExclusive(lockKeysOf(p), save, signal);
       this.pending.delete(change_id);
       return result;
     } catch (e) {
-      if (e?.code === 'STALE' || e?.code === 'UNCERTAIN') this.pending.delete(change_id);
+      // Colocar un libro ya creado se puede repetir sin riesgo (añadirlo dos veces al estante no duplica nada).
+      if (e?.code === 'STALE' || (e?.code === 'UNCERTAIN' && !p.placing)) this.pending.delete(change_id);
       throw e;
     } finally {
       p.inFlight = false;
@@ -768,7 +1191,15 @@ export class WriteService {
     try {
       return await this.api.send(metodo, path, body, {signal});
     } catch (e) {
-      const createdNote = p.createdChapterName ? ` El capítulo «${p.createdChapterName}» sí se ha creado.` : '';
+      const created = [
+        p.createdShelfName && `el estante «${p.createdShelfName}»`,
+        p.createdBookName && `el libro «${p.createdBookName}»`,
+        p.createdChapterName && `el capítulo «${p.createdChapterName}»`,
+      ].filter(Boolean);
+      const placeNote = p.placing
+        ? ` Falta colocar el libro en el estante ${p.shelf_id}: repite apply_change con el mismo change_id para intentarlo de nuevo, sin crear otro libro.`
+        : '';
+      const createdNote = (created.length ? ` Sí se ha creado ${created.join(', ')}.` : '') + placeNote;
       if (UNCERTAIN_ERRORS.has(e?.code)) {
         record({resultado: 'incierto', kind: p.kind, ruta: path, error: e.code});
         throw new AppError(
@@ -776,7 +1207,7 @@ export class WriteService {
           `No se sabe si BookStack llegó a guardar el cambio (${e.code}).${createdNote} No lo repitas a ciegas: busca la página o el capítulo, dile a la persona lo que encuentres y, si falta, vuelve a proponerlo.`,
         );
       }
-      if (createdNote) throw new AppError('PARTIAL', `${e.message}${createdNote} La página no se ha guardado.`);
+      if (createdNote) throw new AppError('PARTIAL', `${e.message}${createdNote} El resto no se ha guardado.`);
       throw e;
     }
   }
@@ -799,6 +1230,7 @@ export class WriteService {
     const ch = await this.sendWrite(p, record, 'POST', 'chapters', {book_id, name: p.create_chapter_name}, signal);
     record({kind: 'create_chapter', chapter_id: ch.id, book_id});
     this.index?.upsertChapter(ch);
+    this.structure.invalidate();
     // La propuesta apunta ya al capítulo creado: si la página falla y se repite, no se crea otro.
     Object.assign(p, {chapter_id: ch.id, createdChapterName: ch.name, create_chapter_name: undefined});
   }
@@ -814,7 +1246,7 @@ export class WriteService {
         );
     } else {
       const current = await this.api.get(`chapters/${p.chapter_id}`, {}, {signal});
-      await this.allowed(current.book_id, signal);
+      await this.allowed(current.book_id, signal, {fresh: true});
       if (current.updated_at !== p.updated_at)
         throw new AppError(
           'STALE',
@@ -837,6 +1269,7 @@ export class WriteService {
     );
     const book = ch.book_id ?? p.book_id;
     this.index?.upsertChapter(ch);
+    this.structure.invalidate();
     record({kind: p.kind, chapter_id: ch.id, book_id: book});
     return {
       aplicado: true,
@@ -849,12 +1282,129 @@ export class WriteService {
     };
   }
 
+  /** Crea el estante si la propuesta lo trae como nuevo (o lo reutiliza si alguien lo creó después). */
+  async ensureShelf(p, record, signal) {
+    if (!p.create_shelf_name) return;
+    const existing = (await this.structure.load(signal)).shelves.find(x => fold(x.name) === fold(p.create_shelf_name));
+    if (existing) {
+      Object.assign(p, {shelf_id: existing.id, create_shelf_name: undefined});
+      return;
+    }
+    const sh = await this.sendWrite(p, record, 'POST', 'shelves', {name: p.create_shelf_name}, signal);
+    record({kind: 'create_shelf', shelf_id: sh.id});
+    this.structure.invalidate();
+    Object.assign(p, {shelf_id: sh.id, createdShelfName: sh.name, create_shelf_name: undefined});
+  }
+
+  /**
+   * Crea el libro nuevo y lo coloca en su estante, en dos pasos que se pueden repetir por separado: si colocar falla,
+   * repetir la propuesta no crea otro libro, solo vuelve a intentar colocarlo.
+   */
+  async ensureBook(p, record, signal, extra = {}) {
+    if (!p.createdBook) {
+      this.structure.invalidate();
+      await this.checkNewBookName(
+        p.create_book_name ?? p.name,
+        p.shelf_id ? {shelf_id: p.shelf_id} : p.create_shelf_name ? {create_shelf_name: p.create_shelf_name} : null,
+        signal,
+      ).catch(e => {
+        if (e?.code === 'DUPLICATE')
+          throw new AppError(
+            'DUPLICATE',
+            `${e.message.replace(/\. Usa ese libro.*/, '')}: alguien lo ha creado después de la propuesta. No se ha creado otro.`,
+          );
+        throw e;
+      });
+      await this.ensureShelf(p, record, signal);
+      const book = await this.sendWrite(
+        p,
+        record,
+        'POST',
+        'books',
+        {name: p.create_book_name ?? p.name, ...extra},
+        signal,
+      );
+      record({kind: 'create_book', book_id: book.id, ...(p.shelf_id ? {shelf_id: p.shelf_id} : {})});
+      Object.assign(p, {
+        createdBook: {id: book.id, name: book.name, slug: book.slug},
+        createdBookName: book.name,
+        book_id: book.id,
+      });
+      this.structure.invalidate();
+    }
+    if (p.shelf_id && !p.placed) {
+      // BookStack sustituye la lista entera de libros del estante: se lee justo antes y se añade el nuevo.
+      // Requisito: el usuario del MCP debe ver todos los libros del estante (los que no vea se quitarían de él).
+      p.placing = true;
+      const shelf = await this.api.get(`shelves/${p.shelf_id}`, {}, {signal}).catch(e => {
+        throw new AppError(
+          'PARTIAL',
+          `${e.message} Sí se ha creado el libro «${p.createdBook.name}», pero falta colocarlo en el estante ${p.shelf_id}: repite apply_change con el mismo change_id para intentarlo de nuevo, sin crear otro libro.`,
+        );
+      });
+      const ids = [...new Set([...(shelf.books ?? []).map(b => b.id), p.createdBook.id])];
+      await this.sendWrite(p, record, 'PUT', `shelves/${p.shelf_id}`, {books: ids}, signal);
+      Object.assign(p, {placed: true, placing: false});
+      this.structure.invalidate();
+    }
+    return p.createdBook;
+  }
+
+  async saveBook(p, record, signal) {
+    const book = await this.ensureBook(p, record, signal, {
+      ...(p.description ? {description: p.description} : {}),
+      ...(p.tags?.length ? {tags: p.tags} : {}),
+    });
+    return {
+      aplicado: true,
+      libro: {
+        id: book.id,
+        nombre: book.name,
+        ...(p.shelf_id ? {estante: p.shelf_id} : {}),
+        url: `${this.config.public_url}/books/${encodeURIComponent(book.slug ?? book.id)}`,
+      },
+    };
+  }
+
+  async saveShelf(p, record, signal) {
+    this.structure.invalidate();
+    const dup = (await this.structure.load(signal)).shelves.find(x => fold(x.name) === fold(p.name));
+    if (dup)
+      throw new AppError(
+        'DUPLICATE',
+        `Alguien ha creado ya el estante «${dup.name}» (id ${dup.id}). No se ha creado otro.`,
+      );
+    const sh = await this.sendWrite(
+      p,
+      record,
+      'POST',
+      'shelves',
+      {
+        name: p.name,
+        ...(p.description ? {description: p.description} : {}),
+        ...(p.tags?.length ? {tags: p.tags} : {}),
+      },
+      signal,
+    );
+    record({kind: 'create_shelf', shelf_id: sh.id});
+    this.structure.invalidate();
+    return {
+      aplicado: true,
+      estante: {
+        id: sh.id,
+        nombre: sh.name,
+        url: `${this.config.public_url}/shelves/${encodeURIComponent(sh.slug ?? sh.id)}`,
+      },
+    };
+  }
+
   async savePage(p, record, signal) {
     const isNew = p.kind === 'create';
+    if (isNew && p.create_book_name) await this.ensureBook(p, record, signal);
     let book_id = p.book_id;
     if (!isNew) {
       const current = await this.api.get(`pages/${p.page_id}`, {}, {signal});
-      await this.allowed(current.book_id, signal);
+      await this.allowed(current.book_id, signal, {fresh: true});
       if (current.revision_count !== p.revision) {
         throw new AppError(
           'STALE',
@@ -871,7 +1421,7 @@ export class WriteService {
         );
     }
     if (p.chapter_id && !p.createdChapterName)
-      await this.allowed((await this.api.get(`chapters/${p.chapter_id}`, {}, {signal})).book_id, signal); // pudo moverse de libro
+      await this.allowed((await this.api.get(`chapters/${p.chapter_id}`, {}, {signal})).book_id, signal, {fresh: true}); // pudo moverse de libro
     if (p.create_chapter_name) await this.createChapterForPage(p, record, book_id, signal);
     const parent = p.chapter_id ? {chapter_id: p.chapter_id} : isNew ? {book_id} : {};
     const body = {

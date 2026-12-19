@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `wiki_map`: the wiki tree (shelves → books → chapters) with page counts, what is editable and, with `topic`, where similar pages already are. It gives facts; the model decides where new content goes and the person confirms.
+- `propose_new_page` also creates books and shelves, or a page with its new chapter and book in one proposal. A new book is added to its shelf without removing the others. Existing chapters, books and shelves are never duplicated (case and accents ignored); similar names produce a warning.
+- `BOOKSTACK_WRITE_SHELVES` and `BOOKSTACK_WRITE_ALL` widen the write scope beyond `BOOKSTACK_WRITE_BOOKS`.
+- Confirmation form: when the client supports MCP elicitation (Open WebUI does), `apply_change` asks the person to accept the change in a form written by the server. `BOOKSTACK_CONFIRM_FORM=false` turns it off.
+- Search: short but relevant pages are no longer buried by the thin-page penalty; it now lowers their rank in each list instead of scaling the fused score.
+- Hardening: hidden characters and HTML comments are stripped from page text given to the model; embeddings and reranker URLs must use HTTPS outside localhost or a container network; `MCP_HOST` defaults to `127.0.0.1` outside Docker; Bearer scheme is case-insensitive; unexpected errors are logged with their cause.
+
 ## 0.5.1 (2026-12-19)
 
 First public release.

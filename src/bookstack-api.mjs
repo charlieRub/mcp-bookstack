@@ -9,7 +9,8 @@ import {AppError, aborted} from './errors.mjs';
 const READ_ROUTES =
   /^(?:(?:books|chapters|pages|shelves)(?:\/[1-9]\d*(?:\/export\/(?:markdown|plaintext|html))?)?|search(?:\/book\/[1-9]\d*)?|image-gallery(?:\/[1-9]\d*(?:\/data)?)?)$/;
 // Escritura: solo crear o actualizar páginas y capítulos. Nunca DELETE ni otras rutas.
-const WRITE_ROUTES = {POST: /^(?:pages|chapters)$/, PUT: /^(?:pages|chapters)\/[1-9]\d*$/};
+// Crear: páginas, capítulos, libros y estantes. Actualizar: páginas, capítulos y estantes (para colocar un libro nuevo).
+const WRITE_ROUTES = {POST: /^(?:pages|chapters|books|shelves)$/, PUT: /^(?:pages|chapters|shelves)\/[1-9]\d*$/};
 
 const ERROR_CODES = {
   401: 'UNAUTHENTICATED',

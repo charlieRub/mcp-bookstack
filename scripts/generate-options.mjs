@@ -45,7 +45,7 @@ export function generar() {
     '|---|---|',
     '| `BOOKSTACK_CONFIG_FILE` | JSON de configuración con permisos 600. |',
     '| `BOOKSTACK_PROFILE` | `local`: menos texto por llamada (5 resultados, 3000 caracteres) para modelos pequeños en CPU. |',
-    '| `MCP_HOST`, `MCP_PORT` | Escucha del modo `--http` (`0.0.0.0`, `8765`). |',
+    '| `MCP_HOST`, `MCP_PORT` | Escucha del modo `--http` (`127.0.0.1`, `8765`; la imagen Docker usa `0.0.0.0`). |',
     '| `MCP_BEARER_TOKEN` o `MCP_BEARER_TOKEN_FILE` | Token que debe presentar el cliente (32 caracteres o más). |',
     '| `MCP_ALLOWED_HOSTS` | Cabeceras `Host` admitidas, separadas por comas. |',
     '| `BOOKSTACK_HTTP_CONFIG_FILE` | Alternativa a las cuatro anteriores en un JSON. |',

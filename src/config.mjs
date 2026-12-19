@@ -10,6 +10,7 @@ export const READ_TOOLS = [
   'get_image',
   'list_content',
   'read_container',
+  'wiki_map',
   'recent_changes',
   'health',
 ];
@@ -72,7 +73,7 @@ export const OPTION_GROUPS = {
         parse: splitList,
         limits: READ_TOOLS.join(', '),
       },
-      'Herramientas de lectura que ve el modelo. Recomendado: search,read_page,list_content.',
+      'Herramientas de lectura que ve el modelo. Recomendado: search,read_page,list_content, y wiki_map si se escribe.',
     ],
     write_books: [
       'BOOKSTACK_WRITE_BOOKS',
@@ -84,12 +85,32 @@ export const OPTION_GROUPS = {
       },
       'Libros donde se puede escribir. Vacío = solo lectura.',
     ],
+    write_shelves: [
+      'BOOKSTACK_WRITE_SHELVES',
+      {
+        zod: z.array(z.number().int().min(1)).max(200),
+        def: [],
+        parse: v => splitList(v).map(Number),
+        limits: 'IDs separados por comas',
+      },
+      'Estantes donde se puede escribir: sus libros se pueden editar y se pueden crear libros nuevos en ellos.',
+    ],
+    write_all: [
+      'BOOKSTACK_WRITE_ALL',
+      boolean(false),
+      'Escribir en cualquier libro que permitan los permisos del usuario de BookStack, y crear estantes. El límite lo ponen los roles de BookStack.',
+    ],
     write_enabled: [
       null,
       boolean(false),
-      'Solo en el archivo JSON; con variables se activa al indicar BOOKSTACK_WRITE_BOOKS.',
+      'Solo en el archivo JSON; con variables se activa al indicar BOOKSTACK_WRITE_BOOKS, BOOKSTACK_WRITE_SHELVES o BOOKSTACK_WRITE_ALL.',
     ],
     write_dry_run: ['BOOKSTACK_WRITE_DRY_RUN', boolean(false), 'Ensayo: propone cambios pero nunca los guarda.'],
+    confirm_form: [
+      'BOOKSTACK_CONFIRM_FORM',
+      boolean(true),
+      'Si el cliente admite formularios MCP (elicitation, p. ej. Open WebUI), apply_change pide a la persona que acepte el cambio en uno.',
+    ],
     write_author: ['BOOKSTACK_WRITE_AUTHOR', text(80), 'Autor del registro de cambios si no llega el usuario.'],
     write_max_chars: [
       'BOOKSTACK_WRITE_MAX_CHARS',
@@ -151,7 +172,7 @@ export const OPTION_GROUPS = {
     thin_page_penalty: [
       'THIN_PAGE_PENALTY',
       number(0, 1, 0.5),
-      'Factor que baja las páginas pobres (1 = no bajarlas).',
+      'Cuánto bajan las páginas pobres: su puesto en cada lista se divide por este factor (0,5 = el doble de abajo, pero la que mejor coincide sigue primera; 1 = no bajarlas; 0 = no mostrarlas).',
     ],
     per_page_cap: ['PER_PAGE_CAP', integer(1, 10, 3), 'Secciones como máximo de cada página.'],
     first_page_cap: ['FIRST_PAGE_CAP', integer(1, 10, 4), 'Secciones como máximo de la primera página.'],
@@ -336,8 +357,18 @@ export function validateConfig(input) {
       fail('Proxy inválido: use una URL HTTP(S) sin credenciales, ruta ni query.');
     }
   }
-  if (config.write_enabled && !config.write_books.length) {
-    fail('write_enabled requiere write_books: lista de libros donde se permite escribir.');
+  if (config.write_enabled && !config.write_books.length && !config.write_shelves?.length && !config.write_all) {
+    fail('write_enabled requiere write_books, write_shelves o write_all: dónde se permite escribir.');
+  }
+  // Embeddings y rerank reciben el texto de la wiki: HTTPS, salvo en la propia máquina o en una red interna de
+  // contenedores (nombre sin punto, como «embeddings»), donde no sale a ninguna red compartida.
+  for (const key of ['embed_url', 'rerank_url']) {
+    if (!config[key]) continue;
+    const u = new URL(config[key]);
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname) || !u.hostname.includes('.');
+    if (u.username || u.password) fail(`${key} no debe llevar credenciales en la URL.`);
+    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local))
+      fail(`${key} debe usar HTTPS (HTTP solo en la misma máquina o con un nombre de contenedor de una red interna).`);
   }
   if (config.ticket_pattern) {
     try {
@@ -389,6 +420,14 @@ export function loadConfig(env = process.env) {
     values.write_books = ids.map(Number);
     values.write_enabled = ids.length > 0;
   }
+  if (env.BOOKSTACK_WRITE_SHELVES !== undefined) {
+    const ids = splitList(env.BOOKSTACK_WRITE_SHELVES);
+    if (ids.some(x => !/^[1-9]\d*$/.test(x)))
+      fail('BOOKSTACK_WRITE_SHELVES debe ser una lista de IDs numéricos separados por comas.');
+    values.write_shelves = ids.map(Number);
+    if (ids.length) values.write_enabled = true;
+  }
+  if (values.write_all === true) values.write_enabled = true;
   // Perfil para modelos locales pequeños: menos texto por llamada (leer el prompt es lo que más tarda en CPU).
   if (env.BOOKSTACK_PROFILE === 'local') {
     values.default_search_limit ??= 5;

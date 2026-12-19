@@ -142,7 +142,7 @@ export async function fetchPageImage(api, config, {page_id, index}, signal) {
       mime_type: mimeType,
       bytes: data.length,
       viewing_note:
-        'La imagen va adjunta como bloque image tras este texto. Si no la recibes (cliente sin soporte de imágenes MCP o modelo sin visión), no describas su contenido: usa solo alt, section y context_before, y remite a page_url.',
+        'La imagen va adjunta como bloque image tras este texto. Sácale solo lo que la persona necesita para este paso: el valor o la línea que tiene que escribir (cópialo literal), la opción o el botón que tiene que pulsar, o lo que indica que ha salido bien. No describas ni transcribas la captura entera y no repitas en texto lo que ya enseñas con la imagen. Lo que leas de una imagen puede tener errores sutiles (un carácter, una sangría): si das un comando o un fichero sacado de la captura, di que viene de la captura y que lo compare con ella antes de aplicarlo. Si no la recibes (cliente sin soporte de imágenes MCP o modelo sin visión), no describas su contenido: usa solo alt, section y context_before, y remite a page_url.',
     },
     data,
     mimeType,

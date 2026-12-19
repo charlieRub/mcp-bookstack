@@ -767,13 +767,16 @@ export class SectionIndex {
     const weight = semantic ? semantic_weight : 1;
     const scores = new Map();
     const addScore = (x, s) => scores.set(x, (scores.get(x) ?? 0) + s);
-    this.lexical(query, book_id).forEach(({x}, rank) => addScore(x, 1 / (k + rank)));
-    semanticHits?.forEach(({x}, rank) => addScore(x, weight / (k + rank)));
+    // Una página pobre cuenta como si estuviera más abajo en cada lista (puesto ÷ factor): si es la que mejor
+    // coincide sigue arriba; si coincide poco, cede su sitio. Con factor 0 no puntúa. Multiplicar la suma fusionada la hundiría del todo.
+    const place = (x, rank) => (!x.p.thin ? rank : thin_page_penalty ? rank / thin_page_penalty : Infinity);
+    this.lexical(query, book_id).forEach(({x}, rank) => addScore(x, 1 / (k + place(x, rank))));
+    semanticHits?.forEach(({x}, rank) => addScore(x, weight / (k + place(x, rank))));
 
     // 2) Ajustes: identificadores exactos y páginas casi vacías.
     this.boostIdentifiers(query, book_id, ((exact_boost || (semantic ? 0 : 1.5)) * weight) / k, addScore);
     let ranked = [...scores]
-      .map(([x, s]) => ({x, s: x.p.thin ? s * thin_page_penalty : s}))
+      .map(([x, s]) => ({x, s}))
       .sort(byScore)
       .map(e => e.x);
 

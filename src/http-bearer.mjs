@@ -53,7 +53,8 @@ export function startHttpBearer(config, input, {audit = writeLog} = {}) {
 
   const isAuthorized = req => {
     const auth = String(req.headers.authorization ?? '');
-    return auth.startsWith('Bearer ') && timingSafeEqual(digest(auth.slice(7).trim()), expectedDigest);
+    // El esquema no distingue mayúsculas (RFC 9110); el token sí.
+    return /^bearer /i.test(auth) && timingSafeEqual(digest(auth.slice(7).trim()), expectedDigest);
   };
   const server = http.createServer({maxHeaderSize: 8192}, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
