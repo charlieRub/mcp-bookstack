@@ -667,7 +667,7 @@ test('Auditoría: títulos Markdown en tiempo lineal (sin retroceso) y replace_t
   sectionsOf({name: 'x', markdown: (malo + '\n').repeat(20)});
   assert.ok(performance.now() - t0 < 200, 'la línea maliciosa se analiza en milisegundos');
   assert.deepEqual(parseHeading('## Reglas ##'), {nivel: 2, texto: 'Reglas'});
-  assert.deepEqual(parseHeading('# C#'), {nivel: 1, texto: 'C'});
+  assert.deepEqual(parseHeading('# C#'), {nivel: 1, texto: 'C#'}, 'sin espacio delante, la almohadilla es del título');
   assert.equal(parseHeading('#sin espacio'), null);
   assert.equal(parseHeading('####### siete'), null);
   const api = fakeApi();

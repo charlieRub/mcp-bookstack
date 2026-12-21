@@ -1,9 +1,10 @@
 import {AppError, aborted} from './errors.mjs';
 import {DEFAULTS} from './config.mjs';
+import {htmlHeadings} from './html-edit.mjs';
 import {queryPlan, rerank, snippetOf} from './query.mjs';
 import {WikiStructure} from './structure.mjs';
 import {MAX_IMAGES, extractImages, publicImages, fetchPageImage} from './images.mjs';
-import {cut, shorten, fold, foldTitle, htmlToText, htmlToLine, listHeadings, sanitizeForModel} from './text.mjs';
+import {cut, shorten, fold, foldTitle, htmlToText, listHeadings, sanitizeForModel} from './text.mjs';
 export {queryPlan};
 
 const MAX_LISTED_HEADINGS = 100; // títulos que se listan al leer una página
@@ -227,8 +228,8 @@ export class WikiService {
     const mdSource = page.markdown || (format === 'markdown' && !/^\s*</.test(content) ? content : null);
     const headingsFromMarkdown = mdSource ? listHeadings(mdSource.replace(/\r/g, '').split('\n')).map(t => t.text) : [];
     const headingsFromHtml = () =>
-      [...String(page.html ?? '').matchAll(/<h([1-6])\b[^<>]{0,500}>([\s\S]{0,500}?)<\/h\1>/gi)]
-        .map(m => htmlToLine(m[2]))
+      htmlHeadings(page.html)
+        .map(h => h.text)
         .filter(Boolean);
     const allHeadings = headingsFromMarkdown.length ? headingsFromMarkdown : headingsFromHtml();
     const headings = allHeadings.slice(0, MAX_LISTED_HEADINGS);
@@ -603,7 +604,7 @@ export class WikiService {
           if (r.type !== 'page' || !terms.length) return;
           try {
             const pg = await this.api.get(`pages/${r.id}`, {}, {signal});
-            const lines = matchingLines(pg.markdown || String(pg.html ?? '').replace(/<[^>]*>/g, '\n'), terms);
+            const lines = matchingLines(pg.markdown || htmlToText(pg.html), terms);
             if (lines.length) r.lineas = lines;
           } catch (e) {
             if (signal?.aborted) throw e;

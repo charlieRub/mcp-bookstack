@@ -1,5 +1,6 @@
 import {decodeHtml, stripInvisible} from './text.mjs';
-import {columns, isTableLine} from './markdown-edit.mjs';
+import {htmlOutline} from './html-edit.mjs';
+import {columns, isSeparator, isTableLine} from './markdown-edit.mjs';
 
 // Patrones de secretos: si el texto nuevo los contiene, no se propone el cambio.
 const SECRET_LABELS =
@@ -44,6 +45,14 @@ const SECRETS = [
   [/\bxox[baprs]-[A-Za-z0-9-]{10,}/, 'token de Slack'],
   [/\bAKIA[0-9A-Z]{16}\b/, 'clave de AWS'],
   [/\beyJ[A-Za-z0-9_-]{10,500}\.eyJ[A-Za-z0-9_-]{10}/, 'token JWT'],
+  [
+    /\b[Aa]uthorization["']?\s{0,5}[:=]\s{0,5}["']?[Bb]asic\s{1,5}(?=[a-z\d+/]{0,200}[A-Z])[A-Za-z\d+/]{12,}/,
+    'cabecera de autenticación',
+  ],
+  [
+    /\bcurl\b[^\n]{0,300}\s(?:-u|--user)[ =]{1,5}["']?(?![$<{])[^\s:"'$<]{1,80}:(?!["'$<{])(?=[^\s"']{0,64}\d)[^\s"']{4}/,
+    'contraseña en un comando',
+  ],
   [/\b(?:Bearer|Token)\s+[A-Za-z0-9._:-]{20,}/, 'cabecera de autenticación'],
   // Casos débiles que también se escriben en documentación real: valor con cifras sin símbolos, PIN numérico,
   // credenciales de usuario root/admin y community SNMP. Se exige un token pegado a la etiqueta para no confundir prosa.
@@ -82,9 +91,12 @@ const LOOKS_LIKE_PASSWORD = /^(?=.*[A-Za-z])(?=.*[\d!@#$%^&*?])\S{6,}$/;
 
 /** Valores bajo una columna «Contraseña», «Token»…: en una tabla, la etiqueta no está junto al dato. */
 function secretInTable(text) {
-  let secretColumns = [];
-  for (const l of text.split('\n')) {
-    if (!isTableLine(l)) {
+  let secretColumns = [],
+    inTable = false; // tabla sin tuberías exteriores: la delata su separador
+  const lines = text.split('\n');
+  for (const [n, l] of lines.entries()) {
+    inTable = l.includes('|') && (inTable || isSeparator(lines[n + 1] ?? ''));
+    if (!isTableLine(l) && !inTable) {
       secretColumns = [];
       continue;
     }
@@ -95,7 +107,7 @@ function secretInTable(text) {
   return false;
 }
 
-const URL_WITH_PASSWORD = /:\/\/[^\s/:@<]{1,80}:(?![$<{*])[^\s/@]{4,200}@/;
+const URL_WITH_PASSWORD = /:\/\/[^\s/:@<]{0,80}:(?![$<{*])[^\s/@]{4,200}@/;
 
 /** Contraseña sin etiqueta: una palabra de 8 a 64 que mezcla minúsculas, mayúsculas, cifras y símbolos. */
 function unlabeledPassword(text) {
@@ -122,8 +134,14 @@ const PATHS =
 
 /** Busca secretos sin contar el formato: «**Contraseña:** `valor`» es lo mismo que «Contraseña: valor». */
 export function findSecret(text) {
-  text = stripInvisible(String(text));
+  // NFKC: «Ｐａｓｓｗｏｒｄ：» en ancho completo se lee igual que «Password:».
+  text = stripInvisible(String(text)).normalize('NFKC');
   if (URL_WITH_PASSWORD.test(text)) return 'enlace con usuario y contraseña';
+  // Una tabla HTML se mira también por filas: ahí la etiqueta es la cabecera de la columna.
+  return findInText(text) ?? (/<tr\b/i.test(text) ? findInText(htmlOutline(text)) : null);
+}
+
+function findInText(text) {
   const plain = decodeHtml(text.replace(/<\/?[a-z][^>\n]{0,200}>/gi, ' '))
     .replace(/[*`~]+|__/g, '')
     .replace(/https?:\/\/[^\s)?"'>]*/g, ' ') // la ruta de un enlace no es una contraseña; sus parámetros (?token=…) sí se miran

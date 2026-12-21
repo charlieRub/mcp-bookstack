@@ -1256,3 +1256,310 @@ test('WYSIWYG y secretos: &nbsp;, colspan, <hr>, HTML activo bloqueado y tokens 
   assert.ok(findSecret('ghp_1234567890abcdef1234567890abcdef1234'));
   assert.ok(findSecret('glpat-1234567890abcdefghij'));
 });
+
+// ---------------------------------------------------------------- Caza de defectos con 200 casos (editor visual, Markdown, secretos…)
+const {applyHtmlOp, addHtmlChangelog, htmlHeadings, mdToHtml} = await import('../src/html-edit.mjs');
+const {
+  addChangelog,
+  cleanHeading,
+  columns,
+  mapImages,
+  normalizeLineBreaks: saltos,
+} = await import('../src/markdown-edit.mjs');
+const {decodeHtml, htmlToText, parseHeading} = await import('../src/text.mjs');
+const enHtml = (html, op) => applyHtmlOp(html, op).html;
+const cambia = (html, find, replace) => enHtml(html, {op: 'replace_text', find, replace});
+const enMd = (md, op) => applyOp(md.split('\n'), op).lines.join('\n');
+/** Cada etiqueta de cierre corresponde a la última abierta. */
+function equilibrado(html) {
+  const abiertas = [];
+  for (const [, cierra, nombre] of html.matchAll(/<(\/?)([a-z][a-z0-9]*)\b[^<>]*>/g)) {
+    if (['br', 'hr', 'img'].includes(nombre)) continue;
+    if (!cierra) abiertas.push(nombre);
+    else assert.equal(abiertas.pop(), nombre, html);
+  }
+  assert.deepEqual(abiertas, [], html);
+}
+
+test('mdToHtml: ni un título vacío ni un bloque de código con cabecera larga dejan el servidor en bucle', async () => {
+  // En otro proceso: con el código anterior no terminaba nunca y agotaba la memoria.
+  const {spawnSync} = await import('node:child_process');
+  const url = new URL('../src/html-edit.mjs', import.meta.url).href;
+  const js = `import {mdToHtml} from ${JSON.stringify(url)};
+    console.log(mdToHtml('Uno\\n\\n## \\n\\nDos'));
+    console.log(mdToHtml('\`\`\`yaml title="un nombre de fichero largo.yml" {1,3-5}\\na: 1\\n\`\`\`'));`;
+  const r = spawnSync(process.execPath, ['--max-old-space-size=128', '--input-type=module', '-e', js], {
+    timeout: 10000,
+  });
+  assert.equal(r.status, 0, 'termina');
+  assert.match(String(r.stdout), /Dos[\s\S]*<pre><code class="language-yaml">a: 1<\/code><\/pre>/);
+});
+
+test('Editor visual, replace_text: entidades, código, atributos y <marcadores>', () => {
+  assert.equal(cambia('<p>Puerto&#160;de gesti&oacute;n</p>', 'Puerto de gestión', 'X'), '<p>X</p>');
+  assert.equal(cambia('<p>"Sala d&#39;Arc &amp; B"</p>', '"Sala d\'Arc & B"', 'X'), '<p>X</p>');
+  assert.equal(cambia('<p>a</p>', 'a', 'uno\ndos'), '<p>uno<br>dos</p>');
+  // En código no se da formato Markdown, y la sangría se respeta.
+  assert.equal(
+    cambia('<pre>  ls  x\nfin</pre>', '  ls  x', '  cp **/*.log `pwd`'),
+    '<pre>  cp **/*.log `pwd`\nfin</pre>',
+  );
+  // «warning» es también una clase CSS: ni es ambiguo ni se toca el atributo.
+  assert.equal(
+    cambia('<p class="callout warning">Un warning</p>', 'warning', 'aviso'),
+    '<p class="callout warning">Un aviso</p>',
+  );
+  assert.throws(() => cambia('<p class="callout info">Texto</p>', 'callout', 'x'), {code: 'AMBIGUOUS'});
+  assert.equal(cambia('<p>ssh a@b</p>', 'ssh a@b', 'ssh <usuario>@<ip>'), '<p>ssh &lt;usuario&gt;@&lt;ip&gt;</p>');
+  // Direcciones: la de un enlace, y la que además se lee.
+  assert.equal(
+    cambia('<a href="https://a.test/">Panel</a>', 'https://a.test/', 'https://b.test/'),
+    '<a href="https://b.test/">Panel</a>',
+  );
+  assert.equal(
+    cambia('<a href="https://a.test/">https://a.test/</a>', 'https://a.test/', 'https://b.test/'),
+    '<a href="https://b.test/">https://b.test/</a>',
+  );
+  assert.throws(() => cambia('<a href="https://a.test/">Panel</a>', 'https://a.test/', 'javascript:alert(1)'), {
+    code: 'INVALID',
+  });
+});
+
+test('Editor visual, tablas: anidadas, con pie, en mayúsculas, de otro subapartado y filas en Markdown', () => {
+  const fila = {op: 'add_table_row', heading: 'S', row: ['x', 'ps \\| wc']};
+  const nueva = '<tr><td>x</td><td>ps | wc</td></tr>';
+  const anidada =
+    '<h2>S</h2><table><tr><td>A</td><td>B</td></tr><tr><td>1</td><td><table><tr><td>i</td></tr></table></td></tr></table>';
+  assert.ok(enHtml(anidada, fila).endsWith(`</table></td></tr>${nueva}</table>`));
+  assert.ok(
+    enHtml(
+      '<h2>S</h2><table><tr><td>A</td><td>B</td></tr><tfoot><tr><td>T</td><td>1</td></tr></tfoot></table>',
+      fila,
+    ).includes(`${nueva}<tfoot>`),
+  );
+  assert.ok(enHtml("<h2>S</h2><TABLE><TR><TH COLSPAN='2'>A</TH></TR></TABLE>", fila).endsWith(`${nueva}</TABLE>`));
+  assert.ok(
+    enHtml(
+      '<h2>S</h2><table><tr><td>A</td><td>B</td></tr></table><h3>T</h3><table><tr><td>A</td><td>B</td></tr></table>',
+      fila,
+    ).includes(`${nueva}</table><h3>`),
+  );
+  const md = enHtml('<h2>S</h2><table><tr><td>A</td><td>B</td></tr></table>', {
+    op: 'append_to_section',
+    heading: 'S',
+    markdown: '| 1 | 2 |\n| 3 | 4 |',
+  });
+  assert.ok(md.endsWith('<tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr></table>'));
+});
+
+test('Editor visual, secciones: títulos de ejemplo, recuadros que las envuelven y títulos repetidos', () => {
+  assert.deepEqual(
+    htmlHeadings('<h2>A</h2><pre><h2>no</h2></pre><!-- <h2>no</h2> --><h2>B</h2>').map(h => h.text),
+    ['A', 'B'],
+  );
+  const caja = '<div><h2>A</h2><p>viejo</p></div><div><h2>B</h2><p>Texto que se conserva entero.</p></div><h2>C</h2>';
+  for (const op of [
+    {op: 'remove_section', heading: 'A'},
+    {op: 'remove_section', heading: 'B'},
+    {op: 'replace_section', heading: 'B', markdown: 'n'},
+    {op: 'replace_section', heading: 'A', hasta: 'B', markdown: '## Nuevo\n\nn'},
+  ])
+    equilibrado(enHtml(caja + '<p>Final con texto suficiente.</p>', op));
+  const suelta = '<h2>A</h2><p>a</p><div class="caja"><h2>B</h2></div>';
+  const conTexto = enHtml(suelta, {op: 'append_to_section', heading: 'A', markdown: 'Nuevo'});
+  assert.ok(conTexto.indexOf('Nuevo') < conTexto.indexOf('<div'), conTexto);
+  // El título repetido en el texto nuevo no sale dos veces; un apartado que sigue más abajo se rechaza.
+  const dos = '<h2>Uno</h2><p>a</p><h2>Dos</h2><p>b</p>';
+  assert.equal(enHtml(dos, {op: 'replace_section', heading: 'Uno', markdown: '## Uno\n\nn'}).split('>Uno<').length, 2);
+  assert.throws(() => enHtml(dos, {op: 'replace_section', heading: 'Uno', markdown: 'n\n\n## Dos'}), {
+    code: 'DUPLICATE_SECTION',
+  });
+  const rep = '<h2>Norte</h2><h3>Red</h3><p>n</p><h2>Sur</h2><h3>Red</h3><p>s</p>';
+  assert.throws(() => enHtml(rep, {op: 'append_to_section', heading: 'Red', markdown: 'X'}), {code: 'AMBIGUOUS'});
+  assert.ok(enHtml(rep, {op: 'append_to_section', heading: 'Sur > Red', markdown: 'X'}).includes('<p>s</p>\n<p>X</p>'));
+  // Quedarse solo con el historial es vaciar la página.
+  assert.throws(
+    () =>
+      enHtml('<h2>A</h2><p>a</p><h2>Registro de cambios</h2><p>2026-01-01, una persona: alta de la página.</p>', {
+        op: 'remove_section',
+        heading: 'A',
+      }),
+    {code: 'DESTRUCTIVE'},
+  );
+});
+
+test('mdToHtml: tablas sin tubería final o con \\|, vallas largas, numeración y listas anidadas', () => {
+  assert.match(mdToHtml('| a | b\n|-|-\n| 1 | x \\| y'), /<th>b<\/th>.*<td>x \| y<\/td><\/tr><\/tbody>/);
+  assert.equal(mdToHtml('````md\n```\nls\n```\n````'), '<pre><code class="language-md">```\nls\n```</code></pre>');
+  assert.equal(mdToHtml('## Red ##\n## Lenguaje C#'), '<h2>Red</h2>\n<h2>Lenguaje C#</h2>');
+  assert.match(mdToHtml('1. a\n\n```\nls\n```\n\n2. b'), /<ol start="2"><li>b<\/li><\/ol>/);
+  assert.equal(mdToHtml('- a\n  1. b\n- c'), '<ul><li>a<ol><li>b</li></ol></li><li>c</li></ul>');
+});
+
+test('Registro de cambios: columnas propias en una tabla HTML, y dos registros no bloquean la página', () => {
+  const h = addHtmlChangelog(
+    '<h2>Registro de cambios</h2><table><tr><th>Cambio</th><th>Autor</th></tr></table>',
+    {cambio: 'Alta'},
+    'Ana',
+  );
+  assert.ok(h.endsWith('<tr><td>Alta</td><td>Ana</td></tr></table>'));
+  const doble = ['## Registro de cambios', '', '- a', '', '## Registro de cambios', '', '- b'];
+  assert.match(addChangelog(doble, {cambio: 'Nuevo'}, 'Ana').join('\n'), /- a\n- .*Nuevo\.\n\n## Registro/);
+});
+
+test('Markdown: tablas sin tuberías exteriores o con separador de un guion, y títulos con # o comillas al final', () => {
+  const fila = {op: 'add_table_row', heading: 'T', row: ['3', '4']};
+  for (const t of [
+    '| A | B\n| --- | ---\n| 1 | 2',
+    'A | B\n--- | ---\n1 | 2',
+    '|A|B|\n|-|:-:|\n|1|2|',
+    '| A | B |\n|---|---|\n| 0 | 0\n| 1 | 2 |',
+  ])
+    assert.ok(enMd(`## T\n\n${t}\n\nFin`, fila).includes(`${t}\n| 3 | 4 |\n\nFin`), t);
+  assert.deepEqual(columns('| a | b \\|'), ['a', 'b \\|']);
+  assert.ok(
+    enMd('## T\n\n| A | B |\n|---|---|', {op: 'append_to_section', heading: 'T', markdown: '| -- | libre |'}).includes(
+      '| -- | libre |',
+    ),
+  );
+  assert.equal(parseHeading('## Lenguaje C#').texto, 'Lenguaje C#');
+  assert.ok(
+    enMd('## Lenguaje C#\n\nx', {op: 'append_to_section', heading: 'Lenguaje C#', markdown: 'N'}).includes('x\n\nN'),
+  );
+  assert.deepEqual(['## Red ##', '«Red»', 'Usar `sudo`', '`a` y `b`'].map(cleanHeading), [
+    'Red',
+    'Red',
+    'Usar `sudo`',
+    '`a` y `b`',
+  ]);
+});
+
+test('Los \\n de una ruta de Windows o de un printf no se convierten en saltos de línea', () => {
+  for (const t of ['Edita C:\\nginx\\nginx.conf', 'printf "a\\nb"', "tr '\\n' ' '", 'Usa `echo a\\nb`'])
+    assert.equal(saltos(t), t);
+  assert.equal(saltos('## A\\n\\n- "x"\\n- y'), '## A\n\n- "x"\n- y');
+});
+
+test('Texto de una página visual: filas enteras, niveles de título y entidades', () => {
+  const t =
+    '<table>\n<tr>\n<td><p>web</p></td>\n<td><p>10.0.0.5</p></td>\n</tr>\n<tr>\n<td>bd</td>\n<td>a<br>b</td>\n</tr>\n</table>';
+  assert.deepEqual(
+    htmlToText(t)
+      .split('\n')
+      .map(l => l.trim()),
+    ['web | 10.0.0.5', 'bd | a b'],
+  );
+  const s = sectionsOf({html: '<h2>SW-07</h2><p>x</p><h3>Reiniciar</h3><p>a</p>'});
+  assert.equal(s.at(-1).parent, 'SW-07');
+  assert.equal(decodeHtml('&amp;#39; migraci&oacute;n&#160;&#x2F; &#0;'), '&#39; migración / &#0;');
+  const alts = [];
+  mapImages('<img src="a" alt="L\'altre &quot;x&quot;">', ({alt}) => void alts.push(alt));
+  assert.deepEqual(alts, ['L\'altre "x"']);
+});
+
+test('Editor visual: las mismas protecciones que en Markdown al proponer un cambio', async () => {
+  const fijo = '<h2>Notas</h2><p>Texto fijo de la página, que no cambia.</p>';
+  const propone = (html, op, extra = {}) =>
+    new WriteService(
+      wiki({pages: [pagina(1, 'P', '', {html: html + fijo})]}),
+      cfg({write_enabled: true, write_all: true}),
+    ).proposeUpdate({page_id: 1, operations: [op], ...extra}, undefined, 'ana@x', {chat: 'c', mensaje: 'm'});
+  const cuentas =
+    '<h2>C</h2><table><tr><th>Servicio</th><th>Contraseña</th></tr><tr><td>web</td><td>PENDIENTE</td></tr></table>';
+  await assert.rejects(propone(cuentas, {op: 'add_table_row', heading: 'C', row: ['correo', 'Invierno2026']}), {
+    code: 'SECRET_DETECTED',
+  });
+  await assert.rejects(propone(cuentas, {op: 'replace_text', find: 'PENDIENTE', replace: 'Invierno2026'}), {
+    code: 'SECRET_DETECTED',
+  });
+  await assert.rejects(
+    propone('', {op: 'append', markdown: 'x'}, {chapter_name: 'Clave: Invierno-2026', create_chapter: true}),
+    {code: 'SECRET_DETECTED'},
+  );
+  const guia = '<h2>G</h2><p>a</p><h3>Requisitos</h3><p>b</p>';
+  await assert.rejects(propone(guia, {op: 'replace_section', heading: 'G', markdown: 'n'}), {code: 'DESTRUCTIVE'});
+  const ips =
+    '<h2>I</h2><table><tr><th>N</th><th>IP</th></tr><tr><td>web</td><td>1</td></tr><tr><td>bd</td><td>2</td></tr></table>';
+  const menos = {op: 'replace_section', heading: 'I', markdown: '| N | IP |\n|---|---|\n| web | 1 |'};
+  await assert.rejects(propone(ips, menos), {code: 'ROWS_REMOVED'});
+  assert.ok((await propone(ips, {...menos, quitar_filas: true})).change_id);
+  assert.match(
+    (await propone(ips, {op: 'add_table_row', heading: 'I', row: ['web', '3']})).resumen[0],
+    /ya tenía una fila que empieza igual/,
+  );
+});
+
+test('Editor visual: una propuesta que pierde la anterior avisa, y borrar la página dice sus líneas', async () => {
+  const api = wiki({pages: [pagina(1, 'P', '', {html: '<h2>A</h2><p>a</p><h2>B</h2><p>b</p>'})]});
+  const w = new WriteService(api, cfg({write_enabled: true, write_all: true, allow_delete: true}));
+  const propone = (heading, mensaje) =>
+    w.proposeUpdate(
+      {page_id: 1, operations: [{op: 'append_to_section', heading, markdown: '```\nls\n```'}]},
+      undefined,
+      'ana@x',
+      {chat: 'c', mensaje},
+    );
+  const {change_id} = await propone('A', 'm1');
+  assert.match(await w.describeForConfirmation(change_id, 'ana@x'), /1 bloque\(s\) de código nuevo/);
+  await assert.rejects(propone('B', 'm2'), {code: 'PREVIOUS_CHANGES_LOST'});
+  assert.equal((await w.proposeDeletePage({page_id: 1}, undefined, 'ana@x', {})).pagina.lineas, 4);
+});
+
+test('Secretos: tablas HTML, cabecera Basic, curl -u, URL sin usuario, ancho completo y entidades', () => {
+  for (const t of [
+    '<table>\n<tr>\n<th>Host</th>\n<th>Password</th>\n</tr>\n<tr>\n<td><p>a</p></td>\n<td><p>Otono-2026</p></td>\n</tr>\n</table>',
+    'Servicio | Token\n--- | ---\napi | k3yAbc99',
+    'Authorization: Basic YW5hOlN1cDNyIQ==',
+    'curl -u despliegue:tr4st0n https://api.test',
+    'redis://:S3cretPw@cache.test:6379',
+    'Ｐａｓｓｗｏｒｄ： Verano2026',
+    'Contrase&ntilde;a: Verano2026',
+  ])
+    assert.ok(findSecret(t), t);
+  for (const t of [
+    'Authorization: Basic <base64>',
+    'curl -u "$USUARIO:$CLAVE" https://api.test',
+    'http://[2001:db8::1]:8080/x@y',
+    '<table><tr><td>Longitud mínima de la contraseña</td><td>14</td></tr><tr><td>Caducidad</td><td>90 días</td></tr></table>',
+  ])
+    assert.equal(findSecret(t), null, t);
+});
+
+test('Índice: una página borrada durante un refresco no reaparece, y 10.0.0.1 no es 10.0.0.12', async () => {
+  const pages = [
+    pagina(
+      1,
+      'Equipo impresoras',
+      '## Equipo\n\n' + 'equipo 10.0.0.10, equipo 10.0.0.11, equipo 10.0.0.12. '.repeat(3),
+    ),
+    pagina(2, 'Pasarela', '## Datos\n\nLa puerta de enlace es 10.0.0.1 en la planta baja.'),
+  ];
+  const api = wiki({pages});
+  const {index} = await conIndice(api);
+  assert.equal((await index.search('equipo 10.0.0.1')).results[0].id, 2);
+  pages[1] = {...pages[1], updated_at: 'b'};
+  const get = api.get;
+  api.get = async (path, params) => {
+    const r = await get(path, params);
+    if (path === 'pages/2') index.removePage(2); // se borra con la lectura ya hecha
+    return r;
+  };
+  await index.refresh();
+  assert.equal(index.pages.has(2), false);
+});
+
+test('Lectura de una página visual: secciones sin las de un ejemplo, y líneas legibles sin índice', async () => {
+  const html = '<h2>Uno</h2><pre><h2>no</h2></pre><table><tr><td>Puerto &amp; host</td><td>8443</td></tr></table>';
+  const api = wiki({pages: [pagina(1, 'P', '', {html})]});
+  const s = new WikiService(api, cfg());
+  assert.deepEqual((await s.readPage({id: 1, format: 'html'})).secciones, ['Uno']);
+  const get = api.get;
+  api.get = async (path, params) =>
+    path === 'search' ? {total: 1, data: [{id: 1, type: 'page', name: 'P'}]} : get(path, params);
+  assert.deepEqual((await s.search({query: 'puerto'})).results[0].lineas, ['Puerto & host | 8443']);
+});
+
+test('Embeddings: HTTP sin cifrar a una IPv6 remota se rechaza', () => {
+  assert.throws(() => cfg({embed_url: 'http://[2001:db8::5]:8080/v1/embeddings'}), {code: 'CONFIG'});
+  assert.ok(cfg({embed_url: 'http://[::1]:8080/v1/embeddings'}));
+});

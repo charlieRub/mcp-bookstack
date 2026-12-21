@@ -1,8 +1,8 @@
 import {AppError} from './errors.mjs';
-import {codeBlocks, foldTitle as fold, listHeadings as headings, locate} from './text.mjs';
+import {codeBlocks, decodeHtml, foldTitle as fold, listHeadings as headings, locate} from './text.mjs';
 
 export const CHANGELOG = 'Registro de cambios';
-const CHANGELOG_HEADER = ['Fecha', 'Autor', 'Ticket', 'Cambio', 'Cómo deshacerlo'];
+export const CHANGELOG_HEADER = ['Fecha', 'Autor', 'Ticket', 'Cambio', 'Cómo deshacerlo'];
 
 // ---------------------------------------------------------------- Qué cambia de verdad (O(N) lineal, calculado)
 const isTableRow = l => /^\s*\|/.test(l) && !/^\s*\|[\s:|-]+\|\s*$/.test(l);
@@ -213,10 +213,21 @@ export function analyzeChange(before, after, finds = []) {
   };
 }
 
+// «\n» que son parte del texto: rutas de Windows (C:\nginx), `código` y cadenas entre comillas (printf "a\nb").
+const LITERAL_NEWLINE =
+  /(?<![A-Za-z])[A-Za-z]:\\[^\s"'`]{0,300}|`[^`]{1,500}`|"[^"]{1,500}"|(?<![\p{L}\d])'[^']{1,500}'(?![\p{L}\d])|\\n/gu;
+// Un texto entero que llega con los saltos escritos (JSON escapado dos veces): lleva párrafos, bloques o listas.
+const ESCAPED_TEXT = /\\n(?:\\n|```|~~~|[-*+] |\d{1,3}[.)] |#{1,6} |\|)/;
+
 // Convierte «\n» literales cuando no hay saltos reales y corrige guiones largos («—flag») en bloques de código o flags CLI.
 export const normalizeLineBreaks = t => {
   if (typeof t !== 'string') return t;
-  const s = !t.includes('\n') && t.includes('\\n') ? t.replace(/\\n/g, '\n') : t;
+  const s =
+    t.includes('\n') || !t.includes('\\n')
+      ? t
+      : ESCAPED_TEXT.test(t)
+        ? t.replace(/\\n/g, '\n')
+        : t.replace(LITERAL_NEWLINE, m => (m === '\\n' ? '\n' : m));
   const ls = s.split('\n'),
     {inCode} = codeBlocks(ls);
   return ls
@@ -234,7 +245,10 @@ export const normalizeLineBreaks = t => {
 // con texto hostil el coste sigue siendo lineal (test/hostile.mjs).
 const IMAGE =
   /!\[([^[\]\n]{0,500})\]\(\s{0,5}<?([^()<>\s]{0,2000})>?(?:\s{1,5}(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'))?\s{0,5}\)|<img\b[^<>\n]{0,3000}>/gi;
-const imgAttr = (tag, name) => new RegExp(`\\s${name}\\s*=\\s*["']([^"']*)["']`, 'i').exec(tag)?.[1] ?? '';
+const imgAttr = (tag, name) => {
+  const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag);
+  return decodeHtml(m?.[1] ?? m?.[2] ?? '');
+};
 
 /**
  * Sustituye cada imagen fuera de los bloques y fragmentos de código por lo que devuelva `fn({alt, src})`;
@@ -263,12 +277,17 @@ export function mapImages(markdown, fn) {
 }
 
 // ---------------------------------------------------------------- Markdown por secciones
-export const cleanHeading = h =>
-  String(h ?? '')
+const QUOTES = {'«': '»', '"': '"', "'": "'", '`': '`', '“': '”'};
+/** Título tal como lo escribe un modelo («## Red ##», «"Red"») → «Red». Las comillas solo sobran si lo envuelven entero. */
+export const cleanHeading = h => {
+  let s = String(h ?? '')
     .trim()
     .replace(/^#+\s*/, '')
-    .replace(/^[«"'`]+|[»"'`]+$/g, '')
+    .replace(/\s#+$/, '')
     .trim();
+  while (s.length > 2 && QUOTES[s[0]] === s.at(-1) && !s.slice(1, -1).includes(s.at(-1))) s = s.slice(1, -1).trim();
+  return s;
+};
 // «capítulo Redes» → «Redes», pero «Capítulo 5» y «Capítulo IV» son el nombre completo.
 export const cleanBook = s =>
   cleanHeading(s)
@@ -279,18 +298,21 @@ export const cleanChapter = s =>
     .replace(/^(?:cap[ií]tulo|chapter)\s+(?!\d|[ivxlc]+\b)/i, '')
     .trim();
 
-/** Localiza una sección por su título. Si el título se repite, hay que dar el del apartado superior: «Norte > Puertos». */
-function section(lines, wanted) {
+/**
+ * Localiza un título entre los de la página ({level, text}, en orden) y el que cierra su sección. Si se repite, hay que dar
+ * el del apartado superior: «Norte > Puertos». first: vale el primero (lo que busca el propio servidor).
+ */
+export function pickSection(titles, wanted, {first = false} = {}) {
   wanted = cleanHeading(wanted);
   const parents = [];
-  const hs = headings(lines).map(h => {
+  const hs = titles.map(h => {
     while (parents.length && parents.at(-1).level >= h.level) parents.pop();
     parents.push(h);
     return {...h, ruta: parents.map(x => x.text).join(' > ')};
   });
   const w = fold(wanted);
   const matchers = [
-    x => fold(x.text) === w,
+    x => fold(cleanHeading(x.text)) === w,
     x => fold(x.ruta) === w || fold(x.ruta).endsWith(' > ' + w),
     x => fold(x.text).includes(w),
   ];
@@ -298,16 +320,28 @@ function section(lines, wanted) {
   if (!hits.length)
     throw new AppError(
       'SECTION_NOT_FOUND',
-      `No hay una sección «${wanted}». Usa uno de estos títulos exactos (sin #): ${hs.map(x => x.text).join(', ') || 'ninguno'}. Si la información pertenece a otro equipo, busca su página.`,
+      `No hay una sección «${wanted}». Usa uno de estos títulos exactos (sin #): ${
+        hs
+          .map(x => x.text)
+          .filter(Boolean)
+          .join(', ') || 'ninguno'
+      }. Si la información pertenece a otro equipo, busca su página.`,
     );
-  if (hits.length > 1)
+  if (hits.length > 1 && !first)
     throw new AppError(
       'AMBIGUOUS',
-      `Hay ${hits.length} secciones que encajan con «${wanted}»: ${hits.map(x => `«${x.ruta}» (línea ${x.i + 1})`).join(', ')}. Repite con el título completo tal como aparece aquí, sin la línea. Si no sabes cuál es, pregunta a la persona; si los títulos son idénticos, usa replace_text.`,
+      `Hay ${hits.length} secciones que encajan con «${wanted}»: ${hits.map(x => `«${x.ruta}»${x.i === undefined ? '' : ` (línea ${x.i + 1})`}`).join(', ')}. Repite con el título completo tal como aparece aquí, sin la línea. Si no sabes cuál es, pregunta a la persona; si los títulos son idénticos, usa replace_text.`,
     );
   const h = hits[0];
   const isLog = fold(h.text) === fold(CHANGELOG);
-  const next = hs.find(x => x.i > h.i && (x.level <= h.level || (!isLog && fold(x.text) === fold(CHANGELOG))));
+  const next = hs
+    .slice(hs.indexOf(h) + 1)
+    .find(x => x.level <= h.level || (!isLog && fold(x.text) === fold(CHANGELOG)));
+  return {h, next};
+}
+
+function section(lines, wanted, first = false) {
+  const {h, next} = pickSection(headings(lines), wanted, {first});
   return {start: h.i, end: next ? next.i : lines.length, level: h.level, title: h.text};
 }
 
@@ -322,21 +356,23 @@ const cell = v =>
     .replace(/\r?\n/g, ' ')
     .trim();
 const row = cells => `| ${cells.map(cell).join(' | ')} |`;
-export const isTableLine = l => /^\s*\|.*\|\s*$/.test(l);
+export const isTableLine = l => /^\s*\|.*\S/.test(l);
+/** Línea que separa la cabecera de una tabla: «| --- | :-: |», también sin tuberías exteriores o con un solo guion. */
+export const isSeparator = l => l.includes('|') && /^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$/.test(l.trim());
 export const columns = l =>
   l
     .trim()
-    .replace(/^\||\|$/g, '')
+    .replace(/^\||(?<!\\)\|$/g, '')
     .split(/(?<!\\)\|/)
     .map(c => c.trim());
 
 function tableIn(lines, sec) {
   const {inCode} = codeBlocks(lines);
   for (let i = sec.start + 1; i < sec.end; i++) {
-    if (!inCode[i] && isTableLine(lines[i]) && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] ?? '')) {
+    if (!inCode[i] && lines[i].includes('|') && i + 1 < sec.end && isSeparator(lines[i + 1])) {
       let e = i + 2;
-      while (e < sec.end && isTableLine(lines[e])) e++;
-      return {header: columns(lines[i]), last: e};
+      while (e < sec.end && !inCode[e] && lines[e].includes('|')) e++; // la última tubería es opcional
+      return {header: columns(lines[i]), first: i + 2, last: e};
     }
   }
   return null;
@@ -352,7 +388,7 @@ export const previewText = (s, n) => {
 };
 
 /** Filas de datos de un Markdown de tabla que encajan con la cabecera (sin separador ni cabecera repetida), o null. */
-function tableRowsIn(md, header) {
+export function tableRowsIn(md, header) {
   const ls = String(md)
     .trim()
     .split('\n')
@@ -361,17 +397,28 @@ function tableRowsIn(md, header) {
   if (!ls.length || !ls.every(l => l.startsWith('|'))) return null;
   const h = fold(header.join('|'));
   const rows = ls
-    .filter(l => !/^\|?\s*:?-{2,}/.test(l))
+    .filter(l => !isSeparator(l))
     .map(columns)
     .filter(c => fold(c.join('|')) !== h);
   return rows.length && rows.every(c => c.length === header.length) ? rows : null;
 }
 
 /** Quita la primera línea si repite el título de la sección: el título ya lo pone la operación. */
-function stripRepeatedHeading(markdown, heading) {
+export function stripRepeatedHeading(markdown, heading) {
   const ls = markdown.trim().split('\n'),
     t = headings(ls.slice(0, 1))[0];
   return t && fold(t.text) === fold(heading) && ls.slice(1).some(l => l.trim()) ? ls.slice(1).join('\n') : markdown;
+}
+
+/** El texto nuevo no puede traer un apartado que sigue estando en la página. */
+export function checkDuplicateHeadings(inserted, keptTitles) {
+  const existing = new Set(keptTitles.map(fold));
+  const dup = headings(inserted).find(h => existing.has(fold(h.text)));
+  if (dup)
+    throw new AppError(
+      'DUPLICATE_SECTION',
+      `El texto nuevo repite el apartado «${dup.text}», que sigue estando en la página. Si quieres sustituir también ese apartado, añade hasta="${dup.text}" en replace_section; si no, quítalo del texto nuevo.`,
+    );
 }
 
 /** Aplica una operación sobre las líneas y devuelve {lines, antes, despues} para la vista previa. */
@@ -398,8 +445,13 @@ export function applyOp(lines, op, internal = false) {
     const pos = text.indexOf(op.find);
     const out = (text.slice(0, pos) + String(op.replace ?? '') + text.slice(pos + op.find.length)).split('\n');
     const at = text.slice(0, pos).split('\n').length - 1;
+    // En una fila, la cabecera dice qué es cada dato: una clave bajo «Contraseña» no lleva la etiqueta al lado.
+    let top = at;
+    while (top > 0 && isTableLine(out[top]) && !isSeparator(out[top])) top--;
+    const header = top > 0 && top < at && isSeparator(out[top]) ? out[top - 1] : null;
     return {
       lines: out,
+      ...(header ? {filas: [header, out[at]]} : {}),
       antes: excerpt(lines, at, at + op.find.split('\n').length),
       despues: excerpt(out, at, at + String(op.replace ?? '').split('\n').length),
     };
@@ -443,7 +495,7 @@ export function applyOp(lines, op, internal = false) {
 
   let sec;
   try {
-    sec = section(lines, op.heading);
+    sec = section(lines, op.heading, internal);
   } catch (e) {
     if (e?.code === 'SECTION_NOT_FOUND' && op.op === 'append_to_section' && op.crear_seccion === true) {
       return applyOp(lines, {op: 'add_section', heading: op.heading, markdown: op.markdown}, internal);
@@ -476,10 +528,8 @@ export function applyOp(lines, op, internal = false) {
     }
     const out = [...lines.slice(0, t.last), row(op.row), ...lines.slice(t.last)];
     // Otra fila con la misma primera celda (la IP que ya estaba como «libre»): no se impide, se avisa.
-    let first = t.last;
-    while (first > 0 && isTableLine(lines[first - 1])) first--;
     const key = fold(String(op.row[0]));
-    const same = key && lines.slice(first + 2, t.last).find(l => fold(columns(l)[0] ?? '') === key);
+    const same = key && lines.slice(t.first, t.last).find(l => fold(columns(l)[0] ?? '') === key);
     return {
       lines: out,
       filas: [row(t.header), row(op.row)],
@@ -515,7 +565,7 @@ export function applyOp(lines, op, internal = false) {
         repeated.push(...(r.repetidas ?? []));
         ls = r.lines;
       }
-      const s2 = section(ls, op.heading);
+      const s2 = section(ls, op.heading, internal);
       return {
         lines: ls,
         filas: checkedRows,
@@ -544,15 +594,7 @@ export function applyOp(lines, op, internal = false) {
       ...(sub ? {dentro_de: sub.text} : {}),
     };
   }
-  const checkDuplicateHeadings = (inserted, keptLines) => {
-    const existing = new Set(headings(keptLines).map(h => fold(h.text)));
-    const dup = headings(inserted).find(h => existing.has(fold(h.text)));
-    if (dup)
-      throw new AppError(
-        'DUPLICATE_SECTION',
-        `El texto nuevo repite el apartado «${dup.text}», que sigue estando en la página. Si quieres sustituir también ese apartado, añade hasta="${dup.text}" en replace_section; si no, quítalo del texto nuevo.`,
-      );
-  };
+  const titlesOf = ls => headings(ls).map(h => h.text);
   if (op.op === 'replace_section' && op.hasta) {
     // Un procedimiento repartido en varios apartados (Paso 1 … Paso 6) por otro, aunque el nuevo tenga más o menos.
     const last = section(lines, op.hasta);
@@ -569,7 +611,7 @@ export function applyOp(lines, op, internal = false) {
         'El tramo incluye el «Registro de cambios», que no se sustituye: pon en hasta el apartado anterior.',
       );
     const body = [...op.markdown.trim().split('\n'), ''];
-    checkDuplicateHeadings(body, [...lines.slice(0, sec.start), ...lines.slice(end)]);
+    checkDuplicateHeadings(body, titlesOf([...lines.slice(0, sec.start), ...lines.slice(end)]));
     const out = [...lines.slice(0, sec.start), ...body, ...lines.slice(end)];
     return {
       lines: out,
@@ -594,7 +636,7 @@ export function applyOp(lines, op, internal = false) {
   }
   if (op.op === 'replace_section') {
     const body = ['', ...stripRepeatedHeading(op.markdown, sec.title).trim().split('\n'), ''];
-    checkDuplicateHeadings(body, [...lines.slice(0, sec.start + 1), ...lines.slice(sec.end)]);
+    checkDuplicateHeadings(body, titlesOf([...lines.slice(0, sec.start + 1), ...lines.slice(sec.end)]));
     const out = [...lines.slice(0, sec.start + 1), ...body, ...lines.slice(sec.end)];
     return {
       lines: out,
@@ -674,16 +716,20 @@ export function stripChangelog(lines) {
   return {lines: out, removed: true};
 }
 
-export function addChangelog(lines, entry, author) {
-  const date = new Date().toISOString().slice(0, 10);
+/** Fila del registro con las columnas de su tabla, sean las que sean y en el orden que estén. */
+export function changelogRow(header, entry, author) {
   const values = {
-    fecha: date,
+    fecha: new Date().toISOString().slice(0, 10),
     autor: author || EMPTY,
     ticket: given(entry.ticket) || EMPTY,
     cambio: entry.cambio,
     'como deshacerlo': entry.deshacer || EMPTY,
     motivo: entry.motivo || EMPTY,
   };
+  return header.map(c => values[fold(c)] ?? (fold(c).includes('deshacer') ? values['como deshacerlo'] : EMPTY));
+}
+
+export function addChangelog(lines, entry, author) {
   const hs = headings(lines);
   const h = hs.find(x => fold(x.text) === fold(CHANGELOG));
   if (!h) {
@@ -695,20 +741,19 @@ export function addChangelog(lines, entry, author) {
       '',
       row(CHANGELOG_HEADER),
       row(CHANGELOG_HEADER.map(() => '---')),
-      row(CHANGELOG_HEADER.map(c => values[fold(c)] ?? EMPTY)),
+      row(changelogRow(CHANGELOG_HEADER, entry, author)),
       '',
     );
     return out;
   }
-  const sec = section(lines, h.text);
-  const t = tableIn(lines, sec);
+  const t = tableIn(lines, section(lines, h.text, true));
   if (t)
     return applyOp(
       lines,
       {
         op: 'add_table_row',
         heading: h.text,
-        row: t.header.map(c => values[fold(c)] ?? (fold(c).includes('deshacer') ? values['como deshacerlo'] : EMPTY)),
+        row: changelogRow(t.header, entry, author),
       },
       true,
     ).lines;
@@ -717,7 +762,7 @@ export function addChangelog(lines, entry, author) {
     {
       op: 'append_to_section',
       heading: h.text,
-      markdown: `- ${changelogLine(entry, author, date)}`,
+      markdown: `- ${changelogLine(entry, author)}`,
     },
     true,
   ).lines;

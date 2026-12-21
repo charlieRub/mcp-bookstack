@@ -5,9 +5,9 @@
 
 import {randomUUID, createHash} from 'node:crypto';
 import {AppError} from './errors.mjs';
-import {activeHtml, codeBlocks, cut, listHeadings, shorten, foldTitle as fold} from './text.mjs';
+import {activeHtml, codeBlocks, cut, listHeadings, htmlToText, shorten, foldTitle as fold} from './text.mjs';
 import {countMisses, createProposalStore, lockKeysOf, sameConversation, targetOf} from './proposal-store.mjs';
-import {applyHtmlOp, addHtmlChangelog, escHtml} from './html-edit.mjs';
+import {applyHtmlOp, addHtmlChangelog, escHtml, htmlOutline} from './html-edit.mjs';
 import {
   CHANGELOG,
   addChangelog,
@@ -114,6 +114,9 @@ const personNote = t => {
 
 // Errores que no tocan la propuesta anterior: se corrige partiendo de ella.
 const KEEPS_PENDING = new Set(['WRITE_DISABLED', 'PREVIOUS_CHANGES_LOST', 'STEPS_REPEATED', 'USE_ATTACHMENT']);
+
+// Avisos del análisis que la persona tiene que ver también en el formulario.
+const FORM_NOTICE = /^(Desaparecen|Quita \d+ captura|La numeración|Quedan pasos)/;
 
 const tagList = tags => (tags ?? []).map(({name, value}) => ({name, value}));
 
@@ -373,6 +376,81 @@ export class WriteService {
         'ACTIVE_CONTENT',
         `El texto lleva código que se ejecutaría en el navegador («${shorten(found.at(-1), 60)}») y BookStack no lo mostraría. Si es un ejemplo, ponlo entre \`comillas invertidas\` o en un bloque de código; si no, quítalo.`,
       );
+  }
+
+  /**
+   * Lo que se pierde con el cambio, igual en Markdown que en el editor visual (ahí, sobre htmlOutline). Rechaza borrar filas o
+   * apartados que nadie ha pedido quitar; si está permitido, devuelve el análisis con sus avisos.
+   */
+  checkLosses(before, edited, operations, repeatedRows = []) {
+    const analysis = analyzeChange(
+      before,
+      edited,
+      operations.filter(o => o.op === 'replace_text').map(o => o.find),
+    );
+    if (analysis.filas_borradas.length && !operations.some(o => o.quitar_filas === true)) {
+      throw new AppError(
+        'ROWS_REMOVED',
+        `La propuesta borraría ${analysis.filas_borradas.length} fila(s) que ya existen: ${analysis.filas_borradas.map(l => '«' + l.slice(0, 80) + '»').join(', ')}. No reescribas la tabla entera: para añadir usa add_table_row; para corregir una fila usa replace_text solo sobre esa fila. Solo si la persona pidió expresamente quitar esas filas, repite con quitar_filas=true en la operación.`,
+      );
+    }
+    // Sustituir un tramo entero por otro (hasta) o eliminar explícitamente una sección (remove_section) se permiten con aviso.
+    const explicitRemove = operations.some(o => o.op === 'remove_section');
+    const swapped =
+      (operations.some(o => o.op === 'replace_section' && o.hasta) &&
+        analysis.lineas_anadidas >= Math.max(3, 0.1 * analysis.lineas_quitadas)) ||
+      explicitRemove;
+    if (swapped && analysis.secciones_eliminadas.length)
+      analysis.avisos.unshift(
+        explicitRemove
+          ? `Se elimina(n) explícitamente ${analysis.secciones_eliminadas.length} apartado(s): ${analysis.secciones_eliminadas.map(x => '«' + x + '»').join(', ')} (recuperable desde el historial de BookStack).`
+          : `Desaparecen ${analysis.secciones_eliminadas.length} apartado(s), sustituidos por el texto nuevo: ${analysis.secciones_eliminadas.map(x => '«' + x + '»').join(', ')}. Lo que digan y el texto nuevo no traiga, se pierde de la página (queda en su historial).`,
+      );
+    if (analysis.destructivo && !swapped) {
+      throw new AppError(
+        'DESTRUCTIVE',
+        `El cambio eliminaría ${analysis.secciones_eliminadas.length ? 'las secciones ' + analysis.secciones_eliminadas.map(x => '«' + x + '»').join(', ') : analysis.lineas_quitadas + ' de ' + analysis.de_un_total_de + ' líneas'} de la página. El asistente no borra páginas ni vacía secciones. Si la persona pide borrar o dice que el equipo ya no existe, explícale que eso lo hace el responsable del libro en BookStack (queda en la papelera y el historial) y ofrece solo añadir una nota «Retirado» con replace_text sobre la primera línea, sin quitar contenido. Si quería cambiar algo concreto, usa replace_text o add_table_row sobre ese fragmento. Si pidió sustituir un procedimiento por otro, usa replace_section con heading (primer apartado que cambia), hasta (el último) y el procedimiento nuevo completo, con sus títulos.`,
+      );
+    }
+    for (const l of repeatedRows)
+      analysis.avisos.push(
+        `Aviso: la tabla ya tenía una fila que empieza igual, «${shorten(l, 200)}», y quedarían las dos. Si es el mismo elemento, no añadas otra: repite la propuesta con replace_text sobre esa fila.`,
+      );
+    return analysis;
+  }
+
+  /** Avisa (y la primera vez lo devuelve al modelo) si la página queda con pasos repetidos o desordenados. */
+  checkSteps(before, after, avisos, {owner, origin, page_id}) {
+    const broken = brokenSteps(before, after);
+    if (broken.length) {
+      const detail = broken.slice(0, 5).join('; ');
+      const turn = `pasos|${owner}|${origin.chat}|${origin.mensaje}|${page_id}`;
+      if (origin.chat && countMisses(this.correctionHints, turn, true) === 1)
+        throw new AppError(
+          'STEPS_REPEATED',
+          `Tal como está, la página quedaría con pasos repetidos o desordenados: ${detail}. Suele pasar cuando el texto nuevo ya trae un paso que sigue estando más abajo. Corrígelo TÚ y repite la propuesta entera: con replace_section, alarga hasta para que cubra también el paso antiguo, o quita del texto nuevo el paso repetido. Si es a propósito, repite la propuesta igual.`,
+        );
+      avisos.push(`Quedan pasos repetidos o desordenados: ${detail}.`);
+    }
+  }
+
+  /** Lo que cambiaba la propuesta anterior sin guardar y esta ya no: la primera vez se rechaza para que el modelo lo corrija. */
+  checkPrevious(previous, after, newName, {owner, origin, page_id}) {
+    if (!previous) return [];
+    const [previousId, v] = previous;
+    const outline = v.isHtml ? htmlOutline : t => t;
+    const lost = [
+      ...lostSections(outline(v.origMarkdown), outline(v.markdown), after).map(x => `«${shorten(x, 80)}»`),
+      ...(v.name && !newName ? [`el título nuevo «${shorten(v.name, 80)}»`] : []),
+    ];
+    const turn = `${owner}|${origin.chat}|${origin.mensaje}|${page_id}`;
+    // Sin chat identificado no se sabe si es la misma conversación: solo se avisa en el resultado.
+    if (lost.length && origin.chat && countMisses(this.correctionHints, turn, true) === 1)
+      throw new AppError(
+        'PREVIOUS_CHANGES_LOST',
+        `Esta propuesta sustituye a la anterior (${previousId}), que no se ha guardado, y se pierde lo que aquella cambiaba en: ${lost.join(', ')}. Si la persona solo pedía un ajuste, repite TÚ ahora con corrige="${previousId}" y solo lo que cambia: lo demás se conserva. Si de verdad ya no quiere esos cambios, repite la propuesta igual.`,
+      );
+    return lost;
   }
 
   checkText(text) {
@@ -715,6 +793,7 @@ export class WriteService {
         );
       }
       if (newName) this.checkText(newName);
+      if (chapterTarget?.create_new) this.checkText(chapterTarget.chapter_name);
       if (summary) this.checkText(summary);
       if (aviso_persona) this.checkText(aviso_persona);
       if (tags) this.checkText(tagsText(tags));
@@ -739,12 +818,15 @@ export class WriteService {
         });
         let curHtml = origHtml;
         const preview = [];
+        const repeatedRows = [];
         for (const op of operations) {
           this.checkText(
             String(op.markdown ?? '') + '\n' + String(op.replace ?? '') + '\n| ' + (op.row ?? []).join(' | ') + ' |',
           );
           const r = applyHtmlOp(curHtml, op);
+          repeatedRows.push(...(r.repetidas ?? []));
           this.checkActiveHtml(curHtml.split('\n'), r.html.split('\n'));
+          if (r.filas && op.replace !== '') this.checkText(r.filas.join('\n'));
           if (op.op === 'replace_text' && op.replace) this.checkText(r.despues);
           curHtml = r.html;
           preview.push({
@@ -784,6 +866,13 @@ export class WriteService {
         const editedHtml = curHtml;
         if (editedHtml === origHtml && !tags && !chapterTarget && !newName)
           throw new AppError('NO_CHANGE', 'El cambio propuesto no modifica la página.');
+        const outline = htmlOutline(origHtml);
+        const analysis = this.checkLosses(
+          outline,
+          htmlOutline(editedHtml),
+          operations.map(o => (o.find ? {...o, find: htmlOutline(o.find)} : o)),
+          repeatedRows,
+        );
         let finalHtml = editedHtml;
         if (changelog) {
           this.checkText(Object.values(changelog).join(' '));
@@ -794,6 +883,9 @@ export class WriteService {
             despues: changelogLine(changelog, this.authorOf(owner, origin)),
           });
         }
+        const finalOutline = htmlOutline(finalHtml);
+        this.checkSteps(outline, finalOutline, analysis.avisos, {owner, origin, page_id});
+        const lost = corrige ? [] : this.checkPrevious(before, finalOutline, newName, {owner, origin, page_id});
         const newTags = tags ? mergeTags(page.tags ?? [], tags) : undefined;
         if (tags) preview.push({operacion: 'etiquetas', despues: newTags.map(t => `${t.name}: ${t.value}`).join(', ')});
         const id = this.store({
@@ -816,7 +908,12 @@ export class WriteService {
           ...(chapterTarget && !chapterTarget.create_new ? {chapter_id: chapterTarget.chapter_id} : {}),
           ...(chapterTarget?.create_new ? {create_chapter_name: chapterTarget.chapter_name} : {}),
           summary: cut(summary || preview.map(v => v.operacion).join(', '), 170),
-          detalle: [...describeOps(preview), ...images.detail, ...personNote(aviso_persona)],
+          detalle: [
+            ...describeOps(preview),
+            ...images.detail,
+            ...analysis.avisos.filter(a => FORM_NOTICE.test(a)),
+            ...personNote(aviso_persona),
+          ],
         });
         return {
           aplicado: false,
@@ -829,8 +926,16 @@ export class WriteService {
             url: `${this.config.public_url}/link/${page.id}`,
             revision_actual: page.revision_count,
           },
+          ...(lost.length
+            ? {
+                ya_no_incluye: `Sustituye a una propuesta anterior sin guardar, y ya no incluye lo que aquella cambiaba en: ${lost.join(', ')}. Díselo a la persona.`,
+              }
+            : {}),
           para_corregir: `Si la persona pide un ajuste antes de guardar, repite con corrige="${id}" y solo lo que cambia: el resto de esta propuesta se conserva.`,
-          resumen: ['Se conserva el formato HTML nativo del editor visual de BookStack (sin convertir a Markdown).'],
+          resumen: [
+            ...analysis.avisos,
+            'Se conserva el formato HTML nativo del editor visual de BookStack (sin convertir a Markdown).',
+          ],
           cambios: preview.map(({nuevo, ...v}) => v),
           ...images.notice,
           caduca_en_segundos: Math.round(this.config.proposal_ttl_ms / 1000),
@@ -871,7 +976,7 @@ export class WriteService {
         this.checkCodeBlocks(lines, r.lines);
         this.checkActiveHtml(lines, r.lines);
         // Con su contexto: la cabecera de la tabla, o la línea completa donde cae el texto sustituido.
-        if (r.filas) this.checkText(r.filas.join('\n'));
+        if (r.filas && op.replace !== '') this.checkText(r.filas.join('\n'));
         if (op.op === 'replace_text' && op.replace) this.checkText(r.despues);
         lines = r.lines;
         preview.push({
@@ -925,69 +1030,13 @@ export class WriteService {
       // Se compara SIN la fila nueva del registro: si las operaciones no cambian el texto, no hay nada que guardar.
       if (edited === md.replace(/\r\n/g, '\n') && !tags && !chapterTarget && !newName)
         throw new AppError('NO_CHANGE', 'El cambio propuesto no modifica la página.');
-      const analysis = analyzeChange(
-        md.replace(/\r\n/g, '\n'),
-        edited,
-        operations.filter(o => o.op === 'replace_text').map(o => o.find),
-      );
-      if (analysis.filas_borradas.length && !operations.some(o => o.quitar_filas === true)) {
-        throw new AppError(
-          'ROWS_REMOVED',
-          `La propuesta borraría ${analysis.filas_borradas.length} fila(s) que ya existen: ${analysis.filas_borradas.map(l => '«' + l.slice(0, 80) + '»').join(', ')}. No reescribas la tabla entera: para añadir usa add_table_row; para corregir una fila usa replace_text solo sobre esa fila. Solo si la persona pidió expresamente quitar esas filas, repite con quitar_filas=true en la operación.`,
-        );
-      }
-      // Sustituir un tramo entero por otro (hasta) o eliminar explícitamente una sección (remove_section) se permiten con aviso.
-      const explicitRemove = operations.some(o => o.op === 'remove_section');
-      const swapped =
-        (operations.some(o => o.op === 'replace_section' && o.hasta) &&
-          analysis.lineas_anadidas >= Math.max(3, 0.1 * analysis.lineas_quitadas)) ||
-        explicitRemove;
-      if (swapped && analysis.secciones_eliminadas.length)
-        analysis.avisos.unshift(
-          explicitRemove
-            ? `Se elimina(n) explícitamente ${analysis.secciones_eliminadas.length} apartado(s): ${analysis.secciones_eliminadas.map(x => '«' + x + '»').join(', ')} (recuperable desde el historial de BookStack).`
-            : `Desaparecen ${analysis.secciones_eliminadas.length} apartado(s), sustituidos por el texto nuevo: ${analysis.secciones_eliminadas.map(x => '«' + x + '»').join(', ')}. Lo que digan y el texto nuevo no traiga, se pierde de la página (queda en su historial).`,
-        );
-      if (analysis.destructivo && !swapped) {
-        throw new AppError(
-          'DESTRUCTIVE',
-          `El cambio eliminaría ${analysis.secciones_eliminadas.length ? 'las secciones ' + analysis.secciones_eliminadas.map(x => '«' + x + '»').join(', ') : analysis.lineas_quitadas + ' de ' + analysis.de_un_total_de + ' líneas'} de la página. El asistente no borra páginas ni vacía secciones. Si la persona pide borrar o dice que el equipo ya no existe, explícale que eso lo hace el responsable del libro en BookStack (queda en la papelera y el historial) y ofrece solo añadir una nota «Retirado» con replace_text sobre la primera línea, sin quitar contenido. Si quería cambiar algo concreto, usa replace_text o add_table_row sobre ese fragmento. Si pidió sustituir un procedimiento por otro, usa replace_section con heading (primer apartado que cambia), hasta (el último) y el procedimiento nuevo completo, con sus títulos.`,
-        );
-      }
+      const analysis = this.checkLosses(md.replace(/\r\n/g, '\n'), edited, operations, repeatedRows);
       for (const [title, sub] of inSubsection)
         analysis.avisos.push(
           `El texto queda al final de «${title}», dentro de su subapartado «${sub}». Si se refiere a toda la sección, repite con al_principio=true y quedará justo debajo del título.`,
         );
-      for (const l of repeatedRows)
-        analysis.avisos.push(
-          `Aviso: la tabla ya tenía una fila que empieza igual, «${shorten(l, 200)}», y quedarían las dos. Si es el mismo elemento, no añadas otra: repite la propuesta con replace_text sobre esa fila.`,
-        );
-      const broken = brokenSteps(md, markdown);
-      if (broken.length) {
-        const detail = broken.slice(0, 5).join('; ');
-        const turn = `pasos|${owner}|${origin.chat}|${origin.mensaje}|${page_id}`;
-        if (origin.chat && countMisses(this.correctionHints, turn, true) === 1)
-          throw new AppError(
-            'STEPS_REPEATED',
-            `Tal como está, la página quedaría con pasos repetidos o desordenados: ${detail}. Suele pasar cuando el texto nuevo ya trae un paso que sigue estando más abajo. Corrígelo TÚ y repite la propuesta entera: con replace_section, alarga hasta para que cubra también el paso antiguo, o quita del texto nuevo el paso repetido. Si es a propósito, repite la propuesta igual.`,
-          );
-        analysis.avisos.push(`Quedan pasos repetidos o desordenados: ${detail}.`);
-      }
-      let lost = [];
-      if (before && !corrige) {
-        const v = before[1];
-        lost = [
-          ...lostSections(v.origMarkdown, v.markdown, markdown).map(x => `«${shorten(x, 80)}»`),
-          ...(v.name && !newName ? [`el título nuevo «${shorten(v.name, 80)}»`] : []),
-        ];
-        const turn = `${owner}|${origin.chat}|${origin.mensaje}|${page_id}`;
-        // Sin chat identificado no se sabe si es la misma conversación: solo se avisa en el resultado.
-        if (lost.length && origin.chat && countMisses(this.correctionHints, turn, true) === 1)
-          throw new AppError(
-            'PREVIOUS_CHANGES_LOST',
-            `Esta propuesta sustituye a la anterior (${before[0]}), que no se ha guardado, y se pierde lo que aquella cambiaba en: ${lost.join(', ')}. Si la persona solo pedía un ajuste, repite TÚ ahora con corrige="${before[0]}" y solo lo que cambia: lo demás se conserva. Si de verdad ya no quiere esos cambios, repite la propuesta igual.`,
-          );
-      }
+      this.checkSteps(md, markdown, analysis.avisos, {owner, origin, page_id});
+      const lost = corrige ? [] : this.checkPrevious(before, markdown, newName, {owner, origin, page_id});
       const id = this.store({
         owner,
         ...origin,
@@ -1010,7 +1059,7 @@ export class WriteService {
         detalle: [
           ...describeOps(preview),
           ...images.detail,
-          ...analysis.avisos.filter(a => /^(Desaparecen|Quita \d+ captura|La numeración|Quedan pasos)/.test(a)),
+          ...analysis.avisos.filter(a => FORM_NOTICE.test(a)),
           ...personNote(aviso_persona),
         ],
       });
@@ -1403,6 +1452,9 @@ export class WriteService {
       this.checkText(
         [
           String(name),
+          [newBook?.create_book_name, newBook?.create_shelf_name, chap?.create_new && chap.chapter_name]
+            .filter(Boolean)
+            .join('\n'),
           aviso_persona ?? '',
           markdown,
           Object.values(changelog ?? {}).join(' '),
@@ -1636,7 +1688,8 @@ export class WriteService {
         };
         const prevDom = domainsOf(before);
         const newDom = [...domainsOf(after)].filter(h => !prevDom.has(h)).slice(0, 5);
-        const fences = s => Math.floor((s.match(/^\s*(?:```|~~~)/gm) ?? []).length / 2);
+        const fences = s =>
+          p.isHtml ? (s.match(/<pre\b/gi) ?? []).length : Math.floor((s.match(/^\s*(?:```|~~~)/gm) ?? []).length / 2);
         const newCode = Math.max(0, fences(after) - fences(before));
         // Añadido y quitado: lo que cambia entre el prefijo y el sufijo comunes (sin diff completo, coste lineal).
         let pre = 0;
@@ -1769,7 +1822,7 @@ export class WriteService {
       throw new AppError('SECRET_DETECTED', 'El motivo o aviso parece contener un secreto.');
     const page = await this.api.get(`pages/${page_id}`, {}, {signal});
     await this.allowed(page.book_id, signal, {fresh: true});
-    const lineas = normalizeLineBreaks(page.markdown || '').split('\n').length;
+    const lineas = (page.markdown || htmlToText(page.html)).split('\n').length;
     const detail = [
       ...(motivo ? [`Motivo: ${shorten(String(motivo).replace(/\s+/g, ' ').trim(), 250)}`] : []),
       ...personNote(aviso_persona),

@@ -22,17 +22,53 @@ export const shorten = (s, n) => {
   return text.length < String(s ?? '').length ? text + '…' : text;
 };
 
+// Las que escriben los editores visuales en textos en español e inglés. El espacio duro cuenta como un espacio normal.
 const HTML_ENTITIES = {
-  '&nbsp;': ' ',
-  '&lt;': '<',
-  '&gt;': '>',
-  '&quot;': '"',
-  '&#39;': "'",
-  '&#039;': "'",
-  '&amp;': '&',
+  ...{nbsp: ' ', lt: '<', gt: '>', quot: '"', amp: '&', apos: "'", colon: ':', deg: '°', ordm: 'º', ordf: 'ª'},
+  ...{iquest: '¿', iexcl: '¡', laquo: '«', raquo: '»', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’', euro: '€'},
+  ...{ndash: '–', mdash: '—', hellip: '…', bull: '•', middot: '·', times: '×', rarr: '→', larr: '←'},
+  ...Object.fromEntries(
+    Object.entries({acute: ['aeiouAEIOU', '\u0301'], grave: ['aeiouAEIOU', '\u0300'], uml: ['aeiouAEIOU', '\u0308']})
+      .concat([
+        ['tilde', ['nNaoAO', '\u0303']],
+        ['cedil', ['cC', '\u0327']],
+      ])
+      .flatMap(([name, [letters, mark]]) => Array.from(letters, l => [l + name, (l + mark).normalize('NFC')])),
+  ),
 };
-/** Entidades HTML en una sola pasada: «&amp;lt;» da «&lt;», no «<». */
-export const decodeHtml = s => String(s ?? '').replace(/&(?:nbsp|lt|gt|quot|amp|#0?39);/g, e => HTML_ENTITIES[e]);
+/** Entidades HTML, con nombre o numéricas, en una sola pasada: «&amp;lt;» da «&lt;», no «<». */
+export const decodeHtml = s =>
+  String(s ?? '').replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|([a-z]{2,8}));/gi, (all, dec, hex, name) => {
+    if (name) return Object.hasOwn(HTML_ENTITIES, name) ? HTML_ENTITIES[name] : all;
+    const code = dec ? Number(dec) : parseInt(hex, 16);
+    if (code === 160) return ' ';
+    return code < 32 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? all : String.fromCodePoint(code);
+  });
+
+/**
+ * El mismo HTML con los comentarios y lo que hay dentro de <pre> en blanco, sin mover nada de sitio: un <h2> o una <table>
+ * de ejemplo no son de la página. Coste lineal, también con miles de «<!--» sin cerrar.
+ */
+export function blankCode(html) {
+  const src = String(html ?? '');
+  const open = /<!--|<pre\b/gi;
+  const closers = {'<!--': /-->/g, '<pre': /<\/pre\b/gi};
+  let out = '',
+    pos = 0;
+  for (let m; (m = open.exec(src));) {
+    const close = closers[m[0].toLowerCase()];
+    if (!close) continue;
+    close.lastIndex = open.lastIndex;
+    const end = close.exec(src);
+    if (!end) {
+      closers[m[0].toLowerCase()] = null; // no hay más cierres: no se vuelve a buscar
+      continue;
+    }
+    out += src.slice(pos, m.index) + ' '.repeat(end.index - m.index);
+    pos = open.lastIndex = end.index;
+  }
+  return out + src.slice(pos);
+}
 
 /** HTML → texto en una línea (extractos, textos alternativos). */
 export const htmlToLine = html =>
@@ -40,15 +76,27 @@ export const htmlToLine = html =>
     .replace(/\s+/g, ' ')
     .trim();
 
+// Celda sin tablas, listas, títulos ni código dentro: sus párrafos («<td><p>…</p></td>») no parten la fila.
+const SIMPLE_CELL = /(<t[dh]\b[^<>]*>)((?:[^<]|<(?!\/?(?:t[dhr]|table|pre|h[1-6]|ul|ol)\b)){0,20000})(?=<\/t[dh]>)/gi;
+
 /**
  * HTML → texto conservando los saltos de los bloques y las columnas de las tablas («a | b»). Con markHeadings,
- * <h1>–<h6> pasan a «# título» y <pre> a un bloque ```: un comentario «# …» de un script no es un título.
+ * <h1>–<h6> pasan a «# título» de su nivel y <pre> a un bloque ```: un comentario «# …» de un script no es un título.
  */
 export function htmlToText(html, {markHeadings = false} = {}) {
-  let s = String(html ?? '').replace(/<\/t[dh]>\s{0,20}(?=<t[dh]\b)/gi, ' | ');
+  let s = String(html ?? '')
+    .replace(
+      SIMPLE_CELL,
+      (_, cell, text) => cell + text.replace(/(?:<\/?(?:p|div)\b[^<>]*>|<br\s*\/?>|\s)+/gi, ' ').trim(),
+    )
+    .replace(/<\/t[dh]>\s{0,20}<t[dh]\b[^<>]*>/gi, ' | ')
+    // Los saltos entre las etiquetas de una tabla no son renglones en blanco entre sus filas.
+    .replace(/(<\/t[dh]>)\s{1,20}(?=<\/tr>)/gi, '$1')
+    .replace(/(<tr\b[^<>]*>)\s{1,20}(?=<t[dh]\b)/gi, '$1')
+    .replace(/<\/tr>(?:\s|<\/?t(?:head|body|foot)\b[^<>]*>){1,20}/gi, '</tr>');
   if (markHeadings)
     s = s
-      .replace(/<h[1-6]\b[^<>]*>/gi, '\n# ')
+      .replace(/<h([1-6])\b[^<>]*>\s{0,20}/gi, (_, level) => `\n${'#'.repeat(level)} `)
       .replace(/<pre\b[^<>]*>/gi, '\n```\n')
       .replace(/<\/pre>/gi, '\n```\n');
   s = s.replace(/<(?:br\s*\/?|\/(?:p|li|tr|h[1-6]|pre|div))>/gi, '\n').replace(/<[^<>]+>/g, ' ');
@@ -70,7 +118,8 @@ export function parseHeading(line) {
   const rest = l.slice(level).trim();
   let end = rest.length;
   while (end > 0 && rest[end - 1] === '#') end--;
-  const text = rest.slice(0, end).trimEnd() || rest;
+  // El cierre va separado por un espacio («## Redes ##»): en «## Lenguaje C#» la almohadilla es del título.
+  const text = (/\s/.test(rest[end - 1] ?? '') && rest.slice(0, end).trimEnd()) || rest;
   return text ? {nivel: level, texto: text} : null;
 }
 

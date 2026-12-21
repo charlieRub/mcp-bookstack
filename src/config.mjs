@@ -416,7 +416,7 @@ export function validateConfig(input) {
   for (const key of ['embed_url', 'rerank_url']) {
     if (!config[key]) continue;
     const u = new URL(config[key]);
-    const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname) || !u.hostname.includes('.');
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname) || !/[.:]/.test(u.hostname);
     if (u.username || u.password) fail(`${key} no debe llevar credenciales en la URL.`);
     if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local))
       fail(`${key} debe usar HTTPS (HTTP solo en la misma máquina o con un nombre de contenedor de una red interna).`);

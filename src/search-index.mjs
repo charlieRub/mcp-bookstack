@@ -355,6 +355,14 @@ const identifierRuns = text =>
     .filter(r => /[\d._:/-]/.test(r))
     .join(' ');
 
+/** ¿Está el identificador entero? «10.0.0.1» no está en «10.0.0.12», ni «srv-1» en «srv-10». */
+function hasIdentifier(runs, id) {
+  const digit = c => c >= '0' && c <= '9';
+  for (let at = runs.indexOf(id); at >= 0; at = runs.indexOf(id, at + 1))
+    if (!(digit(id[0]) && digit(runs[at - 1])) && !(digit(id.at(-1)) && digit(runs[at + id.length]))) return true;
+  return false;
+}
+
 /** Suma de frecuencias por raíz: campos = [[texto, peso], …]. intern: una sola copia de cada raíz (SectionIndex.intern). */
 function termFrequencies(fields, intern = t => t) {
   const tf = new Map();
@@ -690,15 +698,20 @@ export class SectionIndex {
     if (this.busy) this.recentWrites.set(`c${ch.id}`, () => this.chapters.set(ch.id, entry));
   }
 
-  /** Tras guardar una página: se encuentra en el acto, sin esperar al refresco. */
+  /** Tras borrar una página: deja de encontrarse en el acto. */
   removePage(id) {
-    if (!this.ready || !this.pages.delete(id)) return;
-    this.syncPage(id);
+    // Una lectura en curso (refresco o primer indexado) no puede devolverla a la búsqueda.
+    if (this.busy) this.recentWrites.set(`p${id}`, () => this.pages.delete(id));
+    if (this.pages.delete(id) && this.ready) this.syncPage(id);
   }
 
+  /** Tras guardar una página: se encuentra en el acto, sin esperar al refresco. */
   upsertPage(full) {
     if (!full?.id) return;
-    if (this.busy) this.recentWrites.set(`p${full.id}`, () => this.indexPage(full));
+    if (this.busy)
+      this.recentWrites.set(`p${full.id}`, () =>
+        full.draft || full.template ? this.pages.delete(full.id) : this.indexPage(full),
+      );
     if (!this.ready) return; // el primer indexado la incorporará al terminar
     const existed = this.pages.has(full.id);
     if (full.draft || full.template) this.pages.delete(full.id);
@@ -1084,7 +1097,7 @@ export class SectionIndex {
       // Igual que localizarlos en el título, capítulo y sección en minúsculas, sin guardar una copia de todo el texto.
       x.p.ids ??= identifierRuns(`${x.p.name}\n${x.p.chapter}`);
       x.c.ids ??= identifierRuns(`${x.c.head}\n${x.c.body}`);
-      const n = ids.filter(id => x.p.ids.includes(id) || x.c.ids.includes(id)).length;
+      const n = ids.filter(id => hasIdentifier(x.p.ids, id) || hasIdentifier(x.c.ids, id)).length;
       if (n) addScore(x, (scale * n) / ids.length);
     }
   }
