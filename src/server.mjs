@@ -19,7 +19,7 @@ import {findSecret} from './secrets.mjs';
 import {MAX_IMAGES} from './images.mjs';
 import {stripInvisible} from './text.mjs';
 import {inList, normalizeEmail} from './config.mjs';
-import {AppError, writeLog, publicError} from './errors.mjs';
+import {AppError, jsonLine, writeLog, publicError} from './errors.mjs';
 
 const id = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const offset = z.number().int().min(0).max(10000000).default(0);
@@ -83,6 +83,20 @@ const INPUT = Symbol('inputRequired');
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const EMAIL = /[\w.+-]+@[\w-]+\.[\w.]+/g;
 
+const MAX_GAPS_BYTES = 20 * 1024 * 1024; // un modelo en bucle no llena el disco
+
+async function appendGap(path, line) {
+  const file = await fs.promises.open(path, 'a', 0o600);
+  try {
+    const stat = await file.stat();
+    if (stat.isFile() && stat.size > MAX_GAPS_BYTES) throw Object.assign(new Error('lleno'), {code: 'EFBIG'});
+    if (stat.isFile() && process.platform !== 'win32' && stat.mode & 0o077) await file.chmod(0o600).catch(() => {}); // creado antes con otros permisos
+    await file.appendFile(line);
+  } finally {
+    await file.close();
+  }
+}
+
 // Registra un hueco: en el registro de auditoría y, si hay carpeta de datos, en huecos.jsonl (permisos 600).
 async function recordGap(config, audit, {tema, terminos = [], motivo = 'no_encontrado'}) {
   const redact = x => String(x).replace(EMAIL, '[correo]').trim();
@@ -94,12 +108,13 @@ async function recordGap(config, audit, {tema, terminos = [], motivo = 'no_encon
   // Ya consta en el registro de auditoría: si el archivo no se puede escribir, se avisa a quien administra, no a la persona.
   if (config.gaps_file)
     try {
-      await fs.promises.appendFile(config.gaps_file, JSON.stringify(fila) + '\n', {mode: 0o600});
+      await appendGap(config.gaps_file, jsonLine(fila));
     } catch (e) {
       audit({
         event: 'huecos_no_guardados',
         codigo: e.code,
-        message: 'No se puede escribir GAPS_FILE: revisa los permisos de la carpeta de datos.',
+        message:
+          'No se puede escribir GAPS_FILE: revisa los permisos de la carpeta de datos y su tamaño (máximo 20 MB).',
       });
     }
   return {
@@ -277,15 +292,17 @@ export function createServer(
     } catch (error) {
       // Un fallo no previsto: al modelo solo le llega «INTERNAL» con el request_id; la causa queda en el registro.
       if (!(error instanceof AppError))
-        console.error(
-          JSON.stringify({
+        process.stderr.write(
+          jsonLine({
             event: 'internal_error',
             request_id,
             tool: name,
             error: error?.name ?? typeof error,
             ...(error?.code ? {code: String(error.code)} : {}),
+            // Solo dónde ha fallado: el mensaje puede citar un trozo de la página o una cabecera.
             stack: String(error?.stack ?? '')
               .split('\n')
+              .filter(l => /^\s+at /.test(l))
               .slice(0, 6)
               .join(' | '),
           }),
@@ -296,7 +313,7 @@ export function createServer(
         error:
           deadline.aborted && !clientSignal?.aborted && !UNCERTAIN_RESULTS.includes(error?.code)
             ? {code: 'TIMEOUT', message: 'Se agotó el presupuesto total de la operación.', retryable: true}
-            : publicError(error),
+            : {...publicError(error), message: stripInvisible(publicError(error).message)}, // puede citar títulos de la página
       };
     }
     if (!envelope.ok && WRITE_TOOLS.includes(name)) markNotSaved(envelope, name);
@@ -935,7 +952,10 @@ export function createServer(
           ),
         ].join(',');
         const askForm = async () => {
-          const message = await writer.describeForConfirmation(a.change_id, owner, signal, origin.mensaje);
+          // Sin caracteres que inviertan u oculten texto: la persona decide por lo que lee aquí.
+          const message = stripInvisible(
+            await writer.describeForConfirmation(a.change_id, owner, signal, origin.mensaje),
+          );
           const state = await formState.mint(
             {
               ids: normIds,

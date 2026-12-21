@@ -188,25 +188,118 @@ export function codeBlocks(lines) {
   return {inCode, unclosed: fence !== null};
 }
 
-const ACTIVE =
-  /<\s{0,9}\/?(?:script|object|embed|base)\b|<[a-z][^<>]*[\s/"']on[a-z]{3,30}\s{0,9}=|(?:\]\(|\]:|\b(?:href|src|action|formaction|data)\s{0,9}=)[\s"'<]{0,9}(?:javascript|vbscript|data:text\/html)\b/i;
+// ---------------------------------------------------------------- HTML que se ejecuta
+// Etiquetas que cargan o ejecutan algo, o que cambian la página entera (estilos, formularios, redirecciones).
+const ACTIVE_TAG =
+  /<\s{0,9}\/?(?:script|object|embed|base|iframe|frame|frameset|applet)\b|<(?:meta|link|form|style)(?=[\s/])[^<>]*[=>]|<(?:form|style)>|<(?:animate\w{0,9}|set)\s[^<>]*\battributename\s*=\s*["']?(?:xlink:)?href\b/gi;
+const EVENT = /[\s/"']on[a-z]{3,30}\s{0,9}=/i;
+const ACTIVE_URL =
+  /(?:\]\(|\]:|<|\b(?:href|src|action|formaction|data|to|from|values)\s{0,9}=)[\s"'<]{0,9}(?:javascript|vbscript|data:(?:text\/html|text\/xml|application\/xhtml\+xml|application\/xml))\s{0,9}[:;,]/gi;
 
-/** Líneas con HTML o enlaces que ejecutan código (script, on…=, javascript:), sin contar el código de ejemplo. */
-export function activeHtml(lines) {
-  const {inCode} = codeBlocks(lines);
-  return lines.filter(
-    (l, i) =>
-      !inCode[i] &&
-      ACTIVE.test(
-        l
-          .replace(/(`{1,3})[^`]{1,500}\1/g, ' ')
-          .replace(/&#(x[0-9a-f]{1,6}|\d{1,7});?/gi, (m, n) => {
-            const c = n[0].toLowerCase() === 'x' ? parseInt(n.slice(1), 16) : Number(n);
-            return c > 31 && c < 127 ? String.fromCharCode(c) : '';
-          })
-          .replace(/&colon;/gi, ':'),
-      ),
+const NAMED_CHARS = {colon: ':', tab: '', newline: '', sol: '/', lpar: '('};
+/** Las direcciones como las lee el navegador: entidades resueltas, y sin tabuladores, saltos ni caracteres de control. */
+const asUrlText = s =>
+  s
+    .replace(/&#(?:x0*([0-9a-f]{1,6})|0*(\d{1,7}));?/gi, (_, hex, dec) => {
+      const c = hex ? parseInt(hex, 16) : Number(dec);
+      return c === 60 || c === 62 ? ' ' : c > 31 && c < 127 ? String.fromCharCode(c) : ''; // &#60; es un «<» que se lee, no una etiqueta
+    })
+    .replace(/&(colon|tab|newline|sol|lpar);/gi, (_, name) => NAMED_CHARS[name.toLowerCase()])
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/\\([:/;,])/g, '$1'); // en Markdown, «javascript\:» es «javascript:»
+
+/**
+ * Etiquetas «<x …>» de un texto como las parte el navegador: un «<» o un «>» entre comillas es del atributo. Una sola pasada.
+ * Una etiqueta sin cerrar llega hasta el final.
+ */
+function tagsOf(text) {
+  const out = [];
+  const start = /<[a-z]/gi;
+  for (let m; (m = start.exec(text));) {
+    let i = start.lastIndex,
+      quote = '';
+    for (; i < text.length; i++) {
+      const c = text[i];
+      if (quote) {
+        if (c === quote) quote = '';
+      } else if (c === '>') break;
+      else if ((c === '"' || c === "'") && /[=\s]/.test(text[i - 1])) quote = c;
+    }
+    out.push(text.slice(m.index, i + 1));
+    start.lastIndex = i;
+  }
+  return out;
+}
+
+/** Lo que se ejecutaría en un trozo de HTML sin código de ejemplo. */
+function activeIn(text) {
+  const handlers = tagsOf(text).filter(t => EVENT.test(t));
+  // También sin contar las comillas: en Markdown, una sin pareja no abre un atributo.
+  const loose = (text.match(/<[a-z][^<>]*/gi) ?? []).filter(t => EVENT.test(t));
+  return [
+    ...(text.match(ACTIVE_TAG) ?? []),
+    ...(handlers.length > loose.length ? handlers : loose),
+    ...(asUrlText(text).match(ACTIVE_URL) ?? []),
+  ];
+}
+
+// Un bloque HTML no interpreta Markdown: ahí ``` y las comillas invertidas son texto, y lo que parezca código se ejecuta.
+const RAW_START =
+  /^(?:\s|[-*+>]\s|\d{1,9}[.)]\s)*(?:<(pre|textarea|script|style)\b|(<!--)|<\/?(?:address|article|aside|blockquote|body|center|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|html|iframe|legend|li|link|main|menu|nav|ol|p|section|summary|table|tbody|td|tfoot|th|thead|title|tr|ul)(?=[\s/>]|$)|<\/?[a-z][^<>]*>\s*$)/i;
+
+/** Quita los tramos `código` de una línea. Una comilla invertida escapada o dentro de una etiqueta no abre ninguno. */
+function dropCodeSpans(line) {
+  if (!line.includes('`')) return line;
+  return line.replace(
+    /\\[\\`]|<[a-z][a-z0-9-]{0,30}(?:\s[^<>"'`]{0,300}(?:"[^"]{0,500}"|'[^']{0,500}')){1,20}|(?<!`)(`{1,10})(?!`).{1,500}?(?<!`)\1(?!`)/gi,
+    (all, ticks) => (ticks ? ' ' : all),
   );
+}
+
+/**
+ * Trozos con HTML o enlaces que ejecutan código (script, on…=, javascript:), sin contar el código de ejemplo de un Markdown.
+ * html: las líneas son de una página del editor visual, donde las vallas y las comillas invertidas no son código.
+ */
+export function activeHtml(lines, {html = false} = {}) {
+  if (html) return activeIn(lines.join('\n'));
+  const out = [];
+  let block = []; // líneas seguidas: una etiqueta puede ocupar varias
+  const flush = () => {
+    if (block.length) out.push(...activeIn(block.join('\n')));
+    block = [];
+  };
+  let fence = null, // {mark}: dentro de un bloque de código
+    raw = null, // dentro de un bloque HTML: lo que lo cierra
+    inList = false;
+  for (const line of lines) {
+    if (fence) {
+      const m = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      if (m && m[1][0] === fence[0] && m[1].length >= fence.length) fence = null;
+      continue;
+    }
+    if (!raw) {
+      // Con cuatro espacios o más, una valla solo lo es dentro de una lista.
+      const m = /^(\s*)(?:(?:[-*+>]|\d{1,9}[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})/.exec(line);
+      if (m && (inList || m[1].replace(/\t/g, '    ').length < 4)) {
+        flush();
+        fence = m[2];
+        continue;
+      }
+      if (/^\s*(?:[-*+]|\d{1,9}[.)])\s/.test(line)) inList = true;
+      else if (/^\S/.test(line)) inList = false;
+      const start = RAW_START.exec(line);
+      if (start) raw = start[1] ? new RegExp(`</${start[1]}\\b`, 'i') : start[2] ? /--!?>/ : /^\s*$/;
+    }
+    if (raw) {
+      block.push(line);
+      if (raw.test(line)) raw = null;
+      if (!raw && !line.trim()) flush();
+    } else if (line.trim()) block.push(dropCodeSpans(line));
+    else flush();
+  }
+  flush();
+  return out;
 }
 
 /** Títulos de un Markdown ya partido en líneas, sin contar los «#» de los bloques de código. */
@@ -218,8 +311,13 @@ export function listHeadings(lines) {
   });
 }
 
-/** Caracteres de formato invisibles: ancho cero, marcas de dirección, guion opcional y etiquetas Unicode U+E0000–E007F. */
-const INVISIBLE = /[\u{E0000}-\u{E007F}\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u00AD]/gu;
+/**
+ * Caracteres que no se ven y pueden esconder texto para el modelo: ancho cero, marcas de dirección, guion opcional, rellenos,
+ * etiquetas Unicode y selectores de variación (U+E0000–E0FFF, U+FE00–FE0F). De estos se conserva el que da forma a un emoji.
+ */
+const INVISIBLE =
+  // eslint-disable-next-line no-misleading-character-class
+  /[\u{E0000}-\u{E0FFF}\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0D\uFEFF\uFFA0\uFFF9-\uFFFB]|(?<=[\uFE0E\uFE0F])[\uFE0E\uFE0F]/gu;
 export const stripInvisible = s => String(s ?? '').replace(INVISIBLE, '');
 
 /**
@@ -281,6 +379,14 @@ function stripComments(text) {
  * tabuladores se conservan.
  */
 export const sanitizeForModel = s => stripInvisible(stripComments(String(s ?? '')));
+
+const HIDING_STYLE =
+  /\sstyle\s*=\s*(?:"[^"]*|'[^']*)(?:display\s*:\s*none|visibility\s*:\s*hidden|(?:font-size|opacity)\s*:\s*0(?![.\d]*[1-9]))/i;
+/** ¿Hay elementos que el navegador no enseña (display:none, hidden…)? Su texto sí llega al modelo: se avisa. */
+export const hasHiddenText = html =>
+  (String(html ?? '').match(/<[a-z][^<>]{0,4000}>/gi) ?? []).some(
+    tag => HIDING_STYLE.test(tag) || /\shidden(?=[\s=>/])/i.test(tag.replace(/"[^"]*"|'[^']*'/g, '""')),
+  );
 
 /**
  * Dónde está `find` en `text`, sin contar los caracteres invisibles ni distinguir el espacio duro del normal: el modelo

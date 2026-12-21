@@ -5,7 +5,16 @@
 
 import {randomUUID, createHash} from 'node:crypto';
 import {AppError} from './errors.mjs';
-import {activeHtml, codeBlocks, cut, listHeadings, htmlToText, shorten, foldTitle as fold} from './text.mjs';
+import {
+  activeHtml,
+  codeBlocks,
+  cut,
+  decodeHtml,
+  listHeadings,
+  htmlToText,
+  shorten,
+  foldTitle as fold,
+} from './text.mjs';
 import {countMisses, createProposalStore, lockKeysOf, sameConversation, targetOf} from './proposal-store.mjs';
 import {applyHtmlOp, addHtmlChangelog, escHtml, htmlOutline} from './html-edit.mjs';
 import {
@@ -371,12 +380,12 @@ export class WriteService {
   }
 
   /** Nada que se ejecute en el navegador de quien lee. BookStack ya lo quita al mostrar la página; aquí no llega a guardarse. */
-  checkActiveHtml(before, after) {
-    const found = activeHtml(after);
-    if (found.length > activeHtml(before).length)
+  checkActiveHtml(before, after, options) {
+    const found = activeHtml(after, options);
+    if (found.length > activeHtml(before, options).length)
       throw new AppError(
         'ACTIVE_CONTENT',
-        `El texto lleva código que se ejecutaría en el navegador («${shorten(found.at(-1), 60)}») y BookStack no lo mostraría. Si es un ejemplo, ponlo entre \`comillas invertidas\` o en un bloque de código; si no, quítalo.`,
+        `El texto lleva código que se ejecutaría en el navegador («${shorten(found.at(-1), 60)}») y BookStack no lo mostraría. Si es un ejemplo, ponlo entre \`comillas invertidas\` o en un bloque de código (con una línea en blanco delante si va detrás de HTML); si no, quítalo.`,
       );
   }
 
@@ -827,7 +836,7 @@ export class WriteService {
           );
           const r = applyHtmlOp(curHtml, op);
           repeatedRows.push(...(r.repetidas ?? []));
-          this.checkActiveHtml(curHtml.split('\n'), r.html.split('\n'));
+          this.checkActiveHtml([curHtml], [r.html], {html: true});
           if (r.filas && op.replace !== '') this.checkText(r.filas.join('\n'));
           if (op.op === 'replace_text' && op.replace) this.checkText(r.despues);
           curHtml = r.html;
@@ -1683,7 +1692,7 @@ export class WriteService {
         const after = String(p.markdown ?? '');
         const hostOf = u => {
           try {
-            return new URL(u).host.toLowerCase();
+            return new URL(u, 'https://x.invalid').host.toLowerCase();
           } catch {
             return '';
           }
@@ -1691,9 +1700,12 @@ export class WriteService {
         const ownHosts = new Set([hostOf(this.config.public_url), hostOf(this.config.base_url)].filter(Boolean));
         const domainsOf = s => {
           const set = new Set();
-          for (const m of s.matchAll(/https?:\/\/([a-z0-9.-]+(?::\d+)?)/gi)) {
-            const h = m[1].toLowerCase();
-            if (h && !ownHosts.has(h)) set.add(h);
+          // El dominio de verdad, como lo abre el navegador: «https://wiki.example.com@otro.test» y «//otro.test» van a otro.test.
+          for (const m of decodeHtml(s).matchAll(
+            /https?:[\\/]{1,9}[^\s"'<>()[\]`|]{1,4000}|(?<=[("'=]\s{0,3})[\\/]{2}(?=[^\s"'<>()/]{1,4000}\.)[^\s"'<>()[\]`|]{1,4000}/gi,
+          )) {
+            const h = hostOf(m[0].replace(/[.,;:!?*_~]+$/, ''));
+            if (h && h !== 'x.invalid' && !ownHosts.has(h)) set.add(h);
           }
           return set;
         };

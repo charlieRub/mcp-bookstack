@@ -17,7 +17,8 @@ export const maxBodyBytes = config => 65536 + (config.write_enabled ? config.wri
 
 /** Respuesta de error mínima, con las cabeceras que pide RFC 9110 (401 y 405). */
 export function deny(res, status, message) {
-  const headers = {'Content-Type': 'application/json'};
+  // Se rechaza sin leer el cuerpo: si la conexión siguiera abierta, quien lo envía poco a poco ocuparía una plaza.
+  const headers = {'Content-Type': 'application/json', Connection: 'close'};
   if (status === 401) headers['WWW-Authenticate'] = 'Bearer';
   else if (status === 405) headers.Allow = 'POST';
   res.writeHead(status, headers);
@@ -34,8 +35,20 @@ export function checkRequest(req, hosts, {path = '/mcp', type = /^application\/j
   return null;
 }
 
+// El registro rota por tamaño: sin tope, quien no tiene el token podría borrar la auditoría a base de rechazos.
+const MAX_REJECTIONS_LOGGED = 120; // por minuto; del resto se anota cuántos
+const rejections = new WeakMap(); // función de registro → {since, logged, omitted}
+
 /** Petición rechazada, en el registro: un Host que falta en MCP_ALLOWED_HOSTS o un token mal copiado se ven aquí. */
-export const logRejection = (audit, req, [status, reason]) =>
+export function logRejection(audit, req, [status, reason]) {
+  const now = Date.now();
+  let w = rejections.get(audit);
+  if (!w || now - w.since >= 60000) {
+    if (w?.omitted) audit({event: 'http_rejected_omitted', omitidos: w.omitted});
+    rejections.set(audit, (w = {since: now, logged: 0, omitted: 0}));
+  }
+  if (w.logged >= MAX_REJECTIONS_LOGGED) return void w.omitted++;
+  w.logged++;
   audit({
     event: 'http_rejected',
     status,
@@ -43,6 +56,7 @@ export const logRejection = (audit, req, [status, reason]) =>
     host: String(req.headers.host ?? '').slice(0, 100),
     ip: req.socket.remoteAddress,
   });
+}
 
 const MAX_UPLOADS = 4; // capturas que se reciben a la vez: cada una ocupa memoria hasta completarse
 const DRAIN_MS = 8000; // Docker espera 10 s antes de matar el proceso
@@ -82,10 +96,7 @@ export function createMcpHttpHandler(config, {audit, auditRequest = audit, maxAc
         owner: normalizeEmail(req.headers['x-openwebui-user-email']),
         chat: String(req.headers['x-openwebui-chat-id'] ?? '').slice(0, 200),
       };
-      const reject = (...reason) => {
-        res.setHeader('Connection', 'close'); // queda cuerpo sin leer: esta conexión no se reutiliza
-        deny(res, ...reason);
-      };
+      const reject = (...reason) => deny(res, ...reason);
       if (!who.owner || !who.chat)
         return reject(400, 'Faltan la persona o el chat (ENABLE_FORWARD_USER_INFO_HEADERS).');
       if (!inList(config.allowed_users, who.owner) || !inList(config.write_users, who.owner))

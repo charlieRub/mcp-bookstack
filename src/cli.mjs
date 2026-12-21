@@ -31,11 +31,16 @@ function httpFromEnv(env) {
 }
 
 function readJsonFile(variable) {
+  let data, mode;
   try {
-    return JSON.parse(fs.readFileSync(process.env[variable], 'utf8'));
+    data = JSON.parse(fs.readFileSync(process.env[variable], 'utf8'));
+    mode = fs.statSync(process.env[variable]).mode;
   } catch {
     throw new AppError('CONFIG', `No se puede leer el JSON indicado en ${variable}.`);
   }
+  if (data?.bearer_token && process.platform !== 'win32' && mode & 0o077)
+    throw new AppError('CONFIG', `El archivo de ${variable} lleva el token Bearer: necesita permisos 600.`);
+  return data;
 }
 
 function startStdio(config) {

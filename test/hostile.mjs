@@ -5,7 +5,17 @@ import assert from 'node:assert/strict';
 import {WriteService} from '../src/write.mjs';
 import {findSecret} from '../src/secrets.mjs';
 import {analyzeChange, normalizeLineBreaks, cleanHeading} from '../src/markdown-edit.mjs';
-import {fold, foldTitle, decodeHtml, htmlToLine, htmlToText, listHeadings} from '../src/text.mjs';
+import {
+  activeHtml,
+  hasHiddenText,
+  sanitizeForModel,
+  fold,
+  foldTitle,
+  decodeHtml,
+  htmlToLine,
+  htmlToText,
+  listHeadings,
+} from '../src/text.mjs';
 import {sectionsOf, tokens, extractIdentifiers, extractKeyTerms} from '../src/search-index.mjs';
 import {queryPlan, tokenize, keywords} from '../src/query.mjs';
 import {extractImages} from '../src/images.mjs';
@@ -66,6 +76,11 @@ const PIEZAS = [
   '</',
   '<img src="',
   '<h2>',
+  '<a "',
+  '<a x="`" ',
+  '<p style="display:',
+  'a `b` ',
+  '&#0',
   '<table><tr><td>',
   '<p>',
   '&',
@@ -97,6 +112,10 @@ const textos = PIEZAS.flatMap(p => {
 });
 const FUNCIONES = {
   findSecret,
+  activeHtml: t => activeHtml(t.split('\n')),
+  activeHtmlVisual: t => activeHtml([t], {html: true}),
+  hasHiddenText,
+  sanitizeForModel,
   normalizeLineBreaks,
   cleanHeading,
   fold,

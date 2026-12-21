@@ -52,6 +52,7 @@ export function startHttps(config, input, {audit = writeLog} = {}) {
     rejectUnauthorized: true,
     minVersion: 'TLSv1.3',
     maxHeaderSize: 8192,
+    connectionsCheckingInterval: 2000, // cada cuánto se aplican los plazos (30 s por defecto)
     handshakeTimeout: 5000,
   };
   const server = https.createServer(tls, (req, res) => {

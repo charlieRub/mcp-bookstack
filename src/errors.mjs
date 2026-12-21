@@ -15,5 +15,14 @@ export function publicError(error) {
 export function aborted(signal) {
   if (signal?.aborted) throw new AppError('CANCELLED', 'Operación cancelada.');
 }
+/**
+ * Una línea JSON que se puede ver en una terminal: JSON ya escapa los saltos y ESC, pero no los controles de 8 bits (U+009B
+ * también abre una secuencia de terminal), los separadores de línea Unicode ni las marcas que invierten el texto.
+ */
+export const jsonLine = entry =>
+  JSON.stringify(entry).replace(
+    /[\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
+    c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
+  ) + '\n';
 /** Registro: una línea JSON por evento en stderr (stdout es del protocolo MCP en modo stdio). */
-export const writeLog = entry => process.stderr.write(JSON.stringify({ts: new Date().toISOString(), ...entry}) + '\n');
+export const writeLog = entry => process.stderr.write(jsonLine({ts: new Date().toISOString(), ...entry}));

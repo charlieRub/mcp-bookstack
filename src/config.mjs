@@ -39,12 +39,22 @@ const credential = max => ({
     .string()
     .min(1)
     .max(max)
-    .regex(/^[^\s:]+$/),
+    .regex(/^[\x21-\x39\x3b-\x7e]+$/),
   parse: v => v,
   secret: true,
-  limits: 'sin espacios ni «:»',
+  limits: 'sin espacios, tildes ni «:»',
 });
-const secret = max => ({zod: z.string().max(max), parse: v => v, secret: true, limits: `hasta ${max} caracteres`});
+// Van en una cabecera: con un salto de línea u otro carácter no válido, el error de red citaría la clave en el registro.
+const secret = max => ({
+  zod: z
+    .string()
+    .trim()
+    .max(max)
+    .regex(/^[\x20-\x7e]*$/),
+  parse: v => v,
+  secret: true,
+  limits: `hasta ${max} caracteres, sin tildes ni saltos de línea`,
+});
 const splitList = v => v.split(/[\s,;]+/).filter(Boolean);
 const people = () => ({
   zod: z.array(z.string().regex(/^(?:\*|[^\s@*]+)@[^\s@*]+$/)).max(500),
@@ -89,7 +99,7 @@ export const OPTION_GROUPS = {
     proxy_url: ['BOOKSTACK_PROXY_URL', url(), 'Proxy CONNECT para llegar a BookStack, sin credenciales en la URL.'],
     proxy_authorization: [
       'BOOKSTACK_PROXY_AUTHORIZATION',
-      {...secret(2000), zod: z.string().min(1).max(2000)},
+      {...secret(2000), zod: secret(2000).zod.min(1)},
       'Cabecera de autorización del proxy.',
     ],
   },

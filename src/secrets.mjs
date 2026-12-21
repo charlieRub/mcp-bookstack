@@ -55,6 +55,9 @@ const SECRETS = [
   [/\bsk-[A-Za-z0-9_-]{20}/, 'clave de API'],
   [/\b(?:[sr]k_(?:live|test)|whsec)_[A-Za-z0-9]{16}/, 'clave de Stripe'],
   [/\bAIza[A-Za-z0-9_-]{35}|\bGOCSPX-[A-Za-z0-9_-]{20}|\bya29\.[A-Za-z0-9_-]{20}/, 'clave de Google Cloud'],
+  [/\bdckr_(?:pat|oat)_[A-Za-z0-9_-]{20}/, 'token de Docker Hub'],
+  [/\bdo[opr]_v1_[0-9a-f]{40}/, 'token de DigitalOcean'],
+  [/\bAGE-SECRET-KEY-1[A-Z0-9]{40}/, 'clave privada'],
   [/\bhv[sb]\.[A-Za-z0-9_-]{20}/, 'token de Vault'],
   [/\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})/, 'token de GitHub'],
   [/\bgl(?:pat|rt|dt|ptt|cbt|soat|ft)-[A-Za-z0-9_-]{20,}/, 'token de GitLab'],
@@ -127,7 +130,7 @@ function secretInTable(text) {
 const URL_WITH_PASSWORD = /:\/\/[^\s/:@<]{0,80}:(?![$<{*])[^\s/]{4,200}@/;
 // La dirección de un webhook es la credencial: quien la tiene, publica.
 const WEBHOOK =
-  /\bhttps:\/\/(?:hooks\.slack\.com\/(?:services|workflows)|discord(?:app)?\.com\/api\/webhooks)\/[A-Z\d]{6,20}\/[\w-]{6,20}(?:\/[\w-]{16}|[\w-]{20})/;
+  /\bhttps:\/\/(?:[\w-]{1,60}\.webhook\.office\.com\/webhookb2\/[\w@-]{20}|(?:hooks\.slack\.com\/(?:services|workflows)|discord(?:app)?\.com\/api\/webhooks)\/[A-Z\d]{6,20}\/[\w-]{6,20}(?:\/[\w-]{16}|[\w-]{20}))/;
 
 /** Contraseña sin etiqueta: una palabra de 8 a 64 que mezcla minúsculas, mayúsculas, cifras y símbolos. */
 function unlabeledPassword(text) {

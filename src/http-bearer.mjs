@@ -56,7 +56,7 @@ export function startHttpBearer(config, input, {audit = writeLog} = {}) {
     // El esquema no distingue mayúsculas (RFC 9110); el token sí.
     return /^bearer /i.test(auth) && timingSafeEqual(digest(auth.slice(7).trim()), expectedDigest);
   };
-  const server = http.createServer({maxHeaderSize: 8192}, (req, res) => {
+  const server = http.createServer({maxHeaderSize: 8192, connectionsCheckingInterval: 2000}, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     // Comprobación de vida para Docker: sin autenticación y sin ningún dato.

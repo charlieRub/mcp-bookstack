@@ -222,6 +222,8 @@ const ESCAPED_TEXT = /\\n(?:\\n|```|~~~|[-*+] |\d{1,3}[.)] |#{1,6} |\|)/;
 // Convierte «\n» literales cuando no hay saltos reales y corrige guiones largos («—flag») en bloques de código o flags CLI.
 export const normalizeLineBreaks = t => {
   if (typeof t !== 'string') return t;
+  // Lo que no se ve en la propuesta no se guarda: etiquetas Unicode y marcas que invierten el orden del texto.
+  t = t.replace(/[\u{E0000}-\u{E0FFF}\u202A-\u202E\u2066-\u2069]/gu, '');
   const s =
     t.includes('\n') || !t.includes('\\n')
       ? t

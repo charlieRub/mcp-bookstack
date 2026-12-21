@@ -16,4 +16,6 @@ location /mcp-bookstack/ {
     proxy_read_timeout 300s;
     # Capturas del chat: hasta 8 MB
     client_max_body_size 9m;
+    # Quien envía el cuerpo poco a poco no retiene la conexión
+    client_body_timeout 15s;
 }

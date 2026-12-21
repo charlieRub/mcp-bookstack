@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased security fixes (2026-12-21)
+
+- Active HTML is also detected when split across lines, hidden behind quotes, entities or fake code fences, and in `iframe`, `meta`, `form`, `style`, `link` and `animate`. `replace_text` checks the resulting HTML.
+- Unicode variation selectors and other invisible fillers are stripped; `read_page` warns about text hidden with CSS (`aviso_texto_oculto`).
+- The confirmation form shows the real host of links with user info or without a scheme, and bidirectional control characters are neither shown nor saved.
+- Rejected requests close their connection, timeouts are enforced every 2 s, and rejection logging is capped at 120 lines per minute.
+- Logs carry no terminal control characters, internal error messages or API keys. `huecos.jsonl` is kept at mode 0600 and capped at 20 MB.
+- A `BOOKSTACK_HTTP_CONFIG_FILE` that contains the token must have mode 600. API keys must be printable ASCII.
+- Docker Hub, DigitalOcean, age and Office webhook secrets are detected.
+- `filtro-capturas.py` limits response size, images per request and concurrent decoding.
+
 ## 0.6.0 (2026-12-20)
 
 - Search: an exact page title comes first, identifiers match without their separator (“sw07” finds “SW-07”), one-letter typos in long words are corrected and multi-word synonyms are applied. Corrections are reported in `corregido`.

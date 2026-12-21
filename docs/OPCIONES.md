@@ -14,12 +14,12 @@ Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (
 |---|---|---|---|---|
 | `BOOKSTACK_URL` | `base_url` | **obligatoria** | URL | Raíz de BookStack, sin /api. HTTPS salvo localhost. |
 | `BOOKSTACK_PUBLIC_URL` | `public_url` | — | URL | URL que abren los navegadores (enlaces e imágenes). Si falta, la misma. |
-| `BOOKSTACK_TOKEN_ID` | `token_id` | **obligatoria** | sin espacios ni «:» | ID del token de API. |
-| `BOOKSTACK_TOKEN_SECRET` | `token_secret` | **obligatoria** | sin espacios ni «:» | Secreto del token de API. |
+| `BOOKSTACK_TOKEN_ID` | `token_id` | **obligatoria** | sin espacios, tildes ni «:» | ID del token de API. |
+| `BOOKSTACK_TOKEN_SECRET` | `token_secret` | **obligatoria** | sin espacios, tildes ni «:» | Secreto del token de API. |
 | `BOOKSTACK_CA_FILE` | `bookstack_ca_file` | — | hasta 500 caracteres | CA corporativa (.pem) si el certificado es interno. |
 | `BOOKSTACK_ALLOW_HTTP` | `allow_http` | `false` | true / false | Permite HTTP sin cifrar hacia un equipo remoto. Solo laboratorio. |
 | `BOOKSTACK_PROXY_URL` | `proxy_url` | — | URL | Proxy CONNECT para llegar a BookStack, sin credenciales en la URL. |
-| `BOOKSTACK_PROXY_AUTHORIZATION` | `proxy_authorization` | — | hasta 2000 caracteres | Cabecera de autorización del proxy. |
+| `BOOKSTACK_PROXY_AUTHORIZATION` | `proxy_authorization` | — | hasta 2000 caracteres, sin tildes ni saltos de línea | Cabecera de autorización del proxy. |
 
 ## Permisos y escritura
 
@@ -77,7 +77,7 @@ Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (
 |---|---|---|---|---|
 | `EMBED_URL` | `embed_url` | — | URL | Servidor de embeddings: …/v1/embeddings (compatible con OpenAI) o …/api/embed (Ollama). Sin él, búsqueda por palabras. |
 | `EMBED_MODEL` | `embed_model` | — | hasta 200 caracteres | Modelo de embeddings. Con «embeddinggemma» se aplican sus plantillas oficiales. |
-| `EMBED_API_KEY` | `embed_api_key` | — | hasta 500 caracteres | Clave del servidor de embeddings. |
+| `EMBED_API_KEY` | `embed_api_key` | — | hasta 500 caracteres, sin tildes ni saltos de línea | Clave del servidor de embeddings. |
 | `EMBED_QUERY_PREFIX` | `embed_query_prefix` | — | hasta 500 caracteres | Texto delante de la pregunta, si el modelo lo pide. |
 | `EMBED_DOC_TEMPLATE` | `embed_doc_template` | — | hasta 500 caracteres | Plantilla del texto: {book} {chapter} {title} {head} {text}. |
 | `EMBED_CACHE_FILE` | `embed_cache_file` | — | hasta 500 caracteres | Caché de vectores en disco (sin el texto de las páginas). |
@@ -94,7 +94,7 @@ Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (
 |---|---|---|---|---|
 | `RERANK_URL` | `rerank_url` | — | URL | Servidor de rerank (…/v1/rerank) que reordena los mejores resultados. |
 | `RERANK_MODEL` | `rerank_model` | — | hasta 200 caracteres | Modelo de rerank. |
-| `RERANK_API_KEY` | `rerank_api_key` | — | hasta 500 caracteres | Clave del servidor de rerank. |
+| `RERANK_API_KEY` | `rerank_api_key` | — | hasta 500 caracteres, sin tildes ni saltos de línea | Clave del servidor de rerank. |
 | `RERANK_TOP` | `rerank_top` | `20` | 2–100 | Resultados que se reordenan. |
 | `RERANK_MAX_CHARS` | `rerank_max_chars` | `1500` | 200–8000 | Texto máximo por resultado. |
 | `RERANK_TIMEOUT_MS` | `rerank_timeout_ms` | `30000` | 1000–300000 | Plazo de la petición. |

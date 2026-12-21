@@ -299,7 +299,7 @@ export const htmlOutline = html =>
 const ACTIVE_HTML =
   /<(?:script|iframe|object|embed|style|form|base|meta)\b|<[a-z][^<>]*[\s/"']on[a-z]+\s*=|javascript:/i;
 // También con la dirección escrita en entidades («java&#115;cript:») o entre comillas invertidas, que en HTML no son código.
-const isActive = text => ACTIVE_HTML.test(text) || activeHtml([text.replace(/`|\r?\n/g, ' ')]).length > 0;
+const isActive = text => ACTIVE_HTML.test(text) || activeHtml([text], {html: true}).length > 0;
 // Un <usuario> o un <ip> de un comando de ejemplo no es HTML: se escapa para que se vea.
 const REAL_TAG =
   /<\/?(?:a|abbr|b|blockquote|br|caption|cite|code|col|colgroup|del|details|div|em|embed|figcaption|figure|form|h[1-6]|hr|i|iframe|img|input|ins|kbd|li|mark|meta|base|object|ol|p|pre|s|script|small|span|strong|style|sub|summary|sup|svg|table|tbody|td|tfoot|th|thead|tr|u|ul|video)(?:\s[^<>]*)?\/?>/i;
@@ -444,6 +444,9 @@ function replaceText(src, op, preview) {
     html = html.slice(0, x.start) + newHtml(x) + html.slice(x.end);
   const main = spans.find(x => !x.attribute) ?? spans[0];
   const shift = spans.filter(x => x.start < main.start).reduce((n, x) => n + newHtml(x).length - (x.end - x.start), 0);
+  // El trozo puede ser inocente y el resultado no: «https» por «javascript» en la dirección de un enlace.
+  if (activeHtml([html], {html: true}).length > activeHtml([src], {html: true}).length)
+    throw new AppError('INVALID', 'El reemplazo contiene HTML activo no permitido.');
   const at = main.start + shift;
   const result = newHtml(main);
   return {

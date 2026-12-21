@@ -876,7 +876,10 @@ export class SectionIndex {
         return undefined;
       }
     })();
-    const e = new Error(`HTTP ${r.status}${error?.message ? ': ' + String(error.message).slice(0, 160) : ''}`);
+    // Hay servidores que repiten la clave en su error («invalid key …»): no pasa al registro.
+    const detail = String(error?.message ?? '');
+    const shown = (apiKey ? detail.replaceAll(apiKey, '[clave]') : detail).slice(0, 160);
+    const e = new Error(`HTTP ${r.status}${shown ? ': ' + shown : ''}`);
     if (
       error?.type === 'exceed_context_size_error' ||
       /larger than the max context|too large|exceed/i.test(error?.message ?? '')
