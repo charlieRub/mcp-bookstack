@@ -20,6 +20,7 @@ import {activeHtml, sanitizeForModel, stripInvisible} from '../src/text.mjs';
 import {startHttpBearer} from '../src/http-bearer.mjs';
 import {createServer} from '../src/server.mjs';
 import {ROOT, config as makeConfig, json, mockServer, spawnClient} from './helpers.mjs';
+import {makePng} from './image-fixtures.mjs';
 
 const cfg = (extra = {}) => makeConfig('https://wiki.test', extra);
 const pagina = (id, name, markdown, extra = {}) => ({
@@ -2112,4 +2113,81 @@ test('Secretos: Docker Hub, DigitalOcean, age y webhooks de Office', () => {
     'https://equipo.webhook.office.com/webhookb2/0a1b2c3d-1111-2222-3333-444455556666@0a1b2c3d/IncomingWebhook/0a1b',
   ])
     assert.ok(findSecret(s), s);
+});
+
+// ---------------------------------------------------------------- Validación de extremo a extremo con BookStack real
+test('Editor visual, replace_text: el texto copiado de read_page se encuentra aunque lleve negrita o código en medio', () => {
+  const html =
+    '<p>Escucha en el puerto&nbsp;<strong>8443</strong>&nbsp;de la VLAN&nbsp;99.</p><p>Copia por <code>scp</code> al nodo.</p>';
+  const nuevo = html.replace('8443', '9443');
+  assert.equal(cambia(html, 'puerto 8443 de la VLAN 99', 'puerto 9443 de la VLAN 99'), nuevo);
+  assert.equal(cambia(html, 'puerto **8443** de la VLAN 99', 'puerto **9443** de la VLAN 99'), nuevo);
+  assert.equal(cambia(html, 'Copia por `scp` al', 'Copia por `rsync` al'), html.replace('scp', 'rsync'));
+  // La persona ve la frase entera, no el número suelto.
+  const r = applyHtmlOp(html, {op: 'replace_text', find: 'puerto 8443 de la', replace: 'puerto 9443 de la'});
+  assert.deepEqual([r.antes, r.despues], ['puerto 8443 de la', 'puerto 9443 de la']);
+  // Lo que cambia a los dos lados del formato, o el propio formato, no se adivina: se dice por qué.
+  const formato = {code: 'AMBIGUOUS', message: /formato en medio/};
+  assert.throws(() => cambia(html, 'puerto 8443 de la', 'servicio 9443 en la'), formato);
+  assert.throws(() => cambia(html, 'puerto **8443** de la', 'puerto 9443 de la'), formato);
+  assert.throws(() => cambia(html, 'puerto 8443 de la', ''), formato);
+  assert.throws(() => cambia(html + html, 'puerto 8443 de la', 'puerto 9443 de la'), {message: /aparece 2 veces/});
+  assert.throws(() => cambia(html, 'puerto 1234 de la', 'x'), {message: /No se encuentra/});
+  // Las protecciones siguen: ni HTML activo ni secretos por esta vía.
+  assert.throws(() => cambia(html, 'puerto 8443 de', 'puerto <img src=x onerror=alert(1)> de'), {code: 'INVALID'});
+});
+
+test('Editor visual: avisa si lo añadido a una sección queda dentro de su último subapartado, como en Markdown', async () => {
+  const html = '<h2>Copias</h2><p>General de las copias.</p><h3>Restaurar</h3><p>Pasos.</p><h2>Fin</h2><p>Nada.</p>';
+  const w = new WriteService(
+    wiki({pages: [pagina(1, 'Copias', '', {html})]}),
+    cfg({write_enabled: true, write_all: true}),
+  );
+  const resumen = async extra =>
+    (
+      await w.proposeUpdate({
+        page_id: 1,
+        operations: [{op: 'append_to_section', markdown: 'Se avisa a la guardia.', ...extra}],
+      })
+    ).resumen.join();
+  assert.match(await resumen({heading: 'Copias'}), /dentro de su subapartado «Restaurar»/);
+  assert.doesNotMatch(await resumen({heading: 'Copias', al_principio: true}), /subapartado/);
+  assert.doesNotMatch(await resumen({heading: 'Fin'}), /subapartado/);
+});
+
+test('POST /adjuntos: el registro lleva cuánto tarda cada captura, también si se rechaza', async t => {
+  const token = 't'.repeat(40);
+  const lineas = [];
+  const h = startHttpBearer(
+    cfg({write_enabled: true, write_books: [7], chat_images: true, index_enabled: false}),
+    {host: '127.0.0.1', port: 0, bearer_token: token, allowed_hosts: ['wiki.local']},
+    {audit: x => lineas.push(x)},
+  );
+  t.after(() => h.close());
+  await once(h.server, 'listening');
+  const enviar = body =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          port: h.server.address().port,
+          host: '127.0.0.1',
+          path: '/adjuntos',
+          method: 'POST',
+          headers: {
+            Host: 'wiki.local',
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'image/png',
+            'X-OpenWebUI-User-Email': 'ana@example.com',
+            'X-OpenWebUI-Chat-Id': 'c1',
+          },
+        },
+        res => res.resume().on('end', () => resolve(res.statusCode)),
+      );
+      req.on('error', reject).end(body);
+    });
+  assert.equal(await enviar(makePng(1)), 200);
+  assert.equal(await enviar('no es una imagen'), 400);
+  const capturas = lineas.filter(l => l.event === 'chat_image');
+  assert.equal(capturas.length, 2);
+  for (const l of capturas) assert.ok(Number.isInteger(l.duration_ms) && l.duration_ms >= 0);
 });

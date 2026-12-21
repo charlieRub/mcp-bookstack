@@ -120,6 +120,12 @@ const personNote = t => {
 // Errores que no tocan la propuesta anterior: se corrige partiendo de ella.
 const KEEPS_PENDING = new Set(['WRITE_DISABLED', 'PREVIOUS_CHANGES_LOST', 'STEPS_REPEATED', 'USE_ATTACHMENT']);
 
+const subsectionNotices = list =>
+  list.map(
+    ([title, sub]) =>
+      `El texto queda al final de «${title}», dentro de su subapartado «${sub}». Si se refiere a toda la sección, repite con al_principio=true y quedará justo debajo del título.`,
+  );
+
 // Avisos del análisis que la persona tiene que ver también en el formulario.
 const FORM_NOTICE = /^(Desaparecen|Quita \d+ captura|La numeración|Quedan pasos)/;
 
@@ -848,12 +854,14 @@ export class WriteService {
         let curHtml = origHtml;
         const preview = [];
         const repeatedRows = [];
+        const inSubsection = [];
         for (const op of operations) {
           this.checkText(
             String(op.markdown ?? '') + '\n' + String(op.replace ?? '') + '\n| ' + (op.row ?? []).join(' | ') + ' |',
           );
           const r = applyHtmlOp(curHtml, op);
           repeatedRows.push(...(r.repetidas ?? []));
+          if (r.dentro_de) inSubsection.push([op.heading, r.dentro_de]);
           this.checkActiveHtml([curHtml], [r.html], {html: true});
           if (r.filas && op.replace !== '') this.checkText(r.filas.join('\n'));
           if (op.op === 'replace_text' && op.replace) this.checkText(r.despues);
@@ -902,6 +910,7 @@ export class WriteService {
           operations.map(o => (o.find ? {...o, find: htmlOutline(o.find)} : o)),
           repeatedRows,
         );
+        analysis.avisos.push(...subsectionNotices(inSubsection));
         let finalHtml = editedHtml;
         if (changelog) {
           this.checkText(Object.values(changelog).join(' '));
@@ -971,7 +980,7 @@ export class WriteService {
           caduca_en_segundos: Math.round(this.config.proposal_ttl_ms / 1000),
           modo_prueba: this.config.write_dry_run,
           siguiente_paso:
-            'Enseña a la persona el «resumen» tal cual (con sus avisos) y los cambios, y pregunta si los aplicas. Solo si responde que sí, llama a apply_change con este change_id y confirmed=true.',
+            'Enseña a la persona el «resumen» tal cual (con sus avisos) y los cambios, y pregunta si los aplicas. Si un aviso contradice lo que pidió, corrige la propuesta antes de preguntar. Solo si responde que sí, llama a apply_change con este change_id y confirmed=true.',
         };
       }
       const {md, converted} = await this.markdownOf(page, signal);
@@ -1061,10 +1070,7 @@ export class WriteService {
       if (edited === md.replace(/\r\n/g, '\n') && !tags && !chapterTarget && !newName)
         throw new AppError('NO_CHANGE', 'El cambio propuesto no modifica la página.');
       const analysis = this.checkLosses(md.replace(/\r\n/g, '\n'), edited, operations, repeatedRows);
-      for (const [title, sub] of inSubsection)
-        analysis.avisos.push(
-          `El texto queda al final de «${title}», dentro de su subapartado «${sub}». Si se refiere a toda la sección, repite con al_principio=true y quedará justo debajo del título.`,
-        );
+      analysis.avisos.push(...subsectionNotices(inSubsection));
       this.checkSteps(md, markdown, analysis.avisos, {owner, origin, page_id});
       const lost = corrige ? [] : this.checkPrevious(before, markdown, newName, {owner, origin, page_id});
       const id = this.store({

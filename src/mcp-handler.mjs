@@ -105,6 +105,8 @@ export function createMcpHttpHandler(config, {audit, auditRequest = audit, maxAc
       if (uploading >= MAX_UPLOADS) return deny(res, 503, 'Servidor ocupado; reintente.');
       uploading++;
       res.once('close', () => uploading--);
+      const start = performance.now();
+      const duration = () => ({duration_ms: Math.round(performance.now() - start)});
       try {
         const chunks = [];
         let size = 0;
@@ -113,11 +115,16 @@ export function createMcpHttpHandler(config, {audit, auditRequest = audit, maxAc
           chunks.push(c);
         }
         const n = await store.attachments.add(who, Buffer.concat(chunks));
-        audit({event: 'chat_image', status: 'ok', usuario: who.owner, n, bytes: size});
+        audit({event: 'chat_image', status: 'ok', usuario: who.owner, n, bytes: size, ...duration()});
         res.writeHead(200, {'Content-Type': 'application/json'});
         res.end(JSON.stringify({n}));
       } catch (e) {
-        audit({event: 'chat_image', status: e instanceof AppError ? e.code : 'error', ip: req.socket.remoteAddress});
+        audit({
+          event: 'chat_image',
+          status: e instanceof AppError ? e.code : 'error',
+          ip: req.socket.remoteAddress,
+          ...duration(),
+        });
         if (!res.headersSent) deny(res, 400, e instanceof AppError ? e.message : 'No se pudo leer la captura.');
       }
     },

@@ -4,6 +4,9 @@
 
 - Index memory: the limit only counted pages, so a wiki with dense pages could exhaust the 384 MB heap of the image and crash in a loop. When the index would take more than 80% of the heap it is dropped, BookStack search is used instead and the log (`index_too_large`) explains how to give it more memory.
 - WYSIWYG pages: `tambien_en` now also lists the other pages that still contain the commands (code blocks) a proposal removes.
+- WYSIWYG pages: `replace_text` finds text copied from `read_page` even when bold or code sits in the middle of it. Only the word that differs is changed and the formatting stays. If the change spans several formatted pieces, the error says so instead of claiming the text is not there.
+- WYSIWYG pages: `append_to_section` warns when the text ends up inside the last subsection, as it already did for Markdown pages.
+- Log: `chat_image` (POST /adjuntos) includes `duration_ms`.
 
 ## Unreleased security fixes (2026-12-21)
 

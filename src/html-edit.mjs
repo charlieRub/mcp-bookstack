@@ -396,6 +396,46 @@ function findSpans(src, find) {
   return spans;
 }
 
+/**
+ * El texto está, pero con formato en medio: «puerto <strong>8443</strong> de la VLAN», que read_page enseña como
+ * «puerto **8443** de la VLAN». Si lo que cambia cae entero en un tramo seguido, se cambia solo eso y el formato queda igual.
+ * Devuelve null si no está, {veces} si está y no se puede cambiar así, o {span, text}.
+ */
+function acrossFormat(src, find, replace) {
+  const {plain, starts, ends, inCode} = visibleText(src);
+  const at = []; // posición en plain de cada carácter, sin contar las etiquetas
+  for (let i = 0; i < plain.length; i++) if (plain[i] !== '\0') at.push(i);
+  const flat = at.map(i => plain[i]).join('');
+  const oneLine = s => s.replace(/[\s\u00a0]+/g, ' ').trim();
+  const marks = s => (s.match(/\*\*|`/g) ?? []).join('');
+  const bare = s => s.replace(/\*\*|`/g, '');
+  let [a, b] = [oneLine(find), oneLine(replace)];
+  let hits = occurrences(flat, a);
+  if (!hits.length && marks(a)) {
+    const same = marks(a) === marks(b);
+    a = bare(a);
+    hits = occurrences(flat, a);
+    if (hits.length && !same) return {veces: hits.length}; // también cambia el formato: no se adivina
+    b = bare(b);
+  }
+  if (!hits.length) return null;
+  if (hits.length > 1) return {veces: hits.length};
+  let from = 0;
+  let tail = 0; // lo que tienen igual al principio y al final no se toca
+  while (from < Math.min(a.length, b.length) && a[from] === b[from]) from++;
+  while (tail < Math.min(a.length, b.length) - from && a.at(-1 - tail) === b.at(-1 - tail)) tail++;
+  const pos = i => at[hits[0] + i];
+  // Palabras enteras, sin salir del tramo.
+  while (from > 0 && a[from - 1] !== ' ' && (from === a.length || pos(from - 1) + 1 === pos(from))) from--;
+  while (tail > 0 && a[a.length - tail] !== ' ' && pos(a.length - tail - 1) + 1 === pos(a.length - tail)) tail--;
+  const to = a.length - tail;
+  if (to <= from || pos(to - 1) - pos(from) !== to - 1 - from) return {veces: 1};
+  return {
+    span: {start: starts[pos(from)], end: ends[pos(to - 1)], code: inCode[pos(from)]},
+    text: b.slice(from, b.length - tail),
+  };
+}
+
 /** Contexto del cambio para buscar secretos: la fila con su cabecera, o el párrafo o la línea donde cae. */
 function contextOf(html, from, to) {
   const row = html.lastIndexOf('<tr', from);
@@ -414,8 +454,22 @@ function contextOf(html, from, to) {
 
 function replaceText(src, op, preview) {
   if (!op.find) throw new AppError('INVALID', 'replace_text requiere «find».');
-  const spans = findSpans(src, op.find);
-  const text = String(op.replace ?? '');
+  let spans = findSpans(src, op.find);
+  let text = String(op.replace ?? '');
+  const split = spans.length ? null : acrossFormat(src, op.find, text);
+  if (split?.span) {
+    spans = [split.span];
+    text = split.text;
+  } else if (split?.veces === 1)
+    throw new AppError(
+      'AMBIGUOUS',
+      `«${op.find.slice(0, 120)}» está en la página, pero con formato en medio (negrita, código, un enlace…). Repite TÚ la propuesta con un replace_text por cada trozo seguido que cambie, sin incluir lo que queda igual.`,
+    );
+  else if (split)
+    throw new AppError(
+      'AMBIGUOUS',
+      `El texto «${op.find.slice(0, 120)}» aparece ${split.veces} veces en la página. Copia un fragmento más largo y único.`,
+    );
   const isUrl = /^https?:\/\/\S+$/i;
   const both =
     spans.length === 2 && spans.filter(x => x.attribute).length === 1 && isUrl.test(op.find) && isUrl.test(text);
@@ -451,8 +505,9 @@ function replaceText(src, op, preview) {
   const result = newHtml(main);
   return {
     html,
-    antes: preview(src.slice(main.start, main.end)),
-    despues: preview(result),
+    // Si solo se ha tocado una palabra de la frase, la persona ve la frase entera.
+    antes: split ? op.find.slice(0, 600) : preview(src.slice(main.start, main.end)),
+    despues: split ? String(op.replace).slice(0, 600) : preview(result),
     filas: contextOf(html, at, at + result.length),
   };
 }
@@ -525,7 +580,13 @@ export function applyHtmlOp(html, op, internal = false) {
     const block = `\n${mdToHtml(op.markdown)}\n`;
     const at = op.al_principio ? sec.openEnd : contentEnd(src, sec);
     const out = src.slice(0, at) + block + src.slice(at);
-    return {html: out, antes: preview(src.slice(sec.start, sec.end)), despues: preview(block)};
+    const sub = op.al_principio ? null : htmlHeadings(src).findLast(h => h.start > sec.start && h.start < at);
+    return {
+      html: out,
+      antes: preview(src.slice(sec.start, sec.end)),
+      despues: preview(block),
+      ...(sub?.text ? {dentro_de: sub.text} : {}),
+    };
   }
 
   if (op.op === 'add_table_row') {
