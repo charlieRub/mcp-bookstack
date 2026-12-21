@@ -74,7 +74,7 @@ const SECRETS = [
   // credenciales de usuario root/admin y community SNMP. Se exige un token pegado a la etiqueta para no confundir prosa.
   [
     new RegExp(
-      `\\b(?:contrase[nñ]as?|password|passphrase)\\b\\s*(?:[:=]\\s*|\\bes\\b\\s*)?["'\`]?${contains('\\d')}[A-Za-z0-9!@#$%^&*?._+-]{6,40}`,
+      `\\b(?:contrase[nñ]as?|password|passphrase)\\b\\s*(?:[:=]\\s*|\\bes\\b\\s*)?["'\`]?${NOT_A_VARIABLE}${contains('\\d')}[A-Za-z0-9!@#$%^&*?._+-]{6,40}`,
       'i',
     ),
     'contraseña',
