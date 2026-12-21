@@ -6,7 +6,7 @@
         "run", "-i", "--rm",
         "--env-file", "/opt/mcp-bookstack/mcp.env",
         "--entrypoint", "node",
-        "mcp-bookstack:0.5.1", "src/cli.mjs"
+        "mcp-bookstack:0.6.0", "src/cli.mjs"
       ]
     }
   }

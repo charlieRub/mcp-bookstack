@@ -5,7 +5,7 @@
  * parecidas. Dónde va algo nuevo lo decide el modelo con eso y lo confirma la persona.
  */
 import {AppError, aborted} from './errors.mjs';
-import {fold} from './text.mjs';
+import {fold, sanitizeForModel} from './text.mjs';
 
 const TTL_MS = 60_000; // la estructura cambia poco; un minuto evita repetir decenas de llamadas por conversación
 const LOAD_TIMEOUT_MS = 60_000;
@@ -160,11 +160,13 @@ export class WikiStructure {
       JSON.stringify(full).length <= MAX_MAP_CHARS
         ? full
         : this.buildMap(data, sc, pages, {related, book_id, shelf_id, compact: true});
-    if (related) out.relacionado = related.length ? related : [];
+    if (related) out.relacionado = related;
+    if (related?.length)
+      out.nota_relacionado = 'Son las páginas que más se parecen, no todas las que hablan del tema: para eso, search.';
     if (topic && !related.length)
       out.nota_relacionado = pages
         ? 'No hay páginas parecidas al tema: puede que sea un tema nuevo en la wiki.'
-        : 'El índice todavía se está cargando: no se pueden buscar páginas parecidas.';
+        : `${this.indexState()}: no se pueden buscar páginas parecidas aquí; usa search.`;
     return out;
   }
 
@@ -176,6 +178,11 @@ export class WikiStructure {
     // Con detalle (títulos de sus páginas): el libro pedido y los tres primeros con páginas parecidas.
     const detail = new Set([book_id, ...(related ?? []).map(x => x.libro.id)].filter(Boolean).slice(0, 4));
     const focusShelves = new Set([shelf_id, ...shelves.filter(s => s.books.some(b => detail.has(b))).map(s => s.id)]);
+    // Títulos de un capítulo (o sueltos): si no caben todos, la lista lo dice y dice cómo verlos.
+    const titles = (list, filter) =>
+      list.length > MAX_TITLES
+        ? [...list.slice(0, MAX_TITLES), `… y ${list.length - MAX_TITLES} más: list_content con kind=pages y ${filter}`]
+        : list;
     const bookNode = b => {
       const own = chaptersOf.get(b.id) ?? [];
       const info = pages?.get(b.id);
@@ -183,21 +190,21 @@ export class WikiStructure {
       return {
         id: b.id,
         nombre: b.name,
-        ...(b.description && !compact ? {descripcion: short(b.description, 140)} : {}),
+        ...(b.description && !compact ? {descripcion: short(sanitizeForModel(b.description), 140)} : {}),
         ...(writing ? {editable: sc.all || sc.books.has(b.id)} : {}),
         ...(!compact || detail.has(b.id)
           ? {
               capitulos: own.map(c => ({
                 id: c.id,
                 nombre: c.name,
-                ...(c.description && withTitles ? {descripcion: short(c.description, 140)} : {}),
+                ...(c.description && withTitles ? {descripcion: short(sanitizeForModel(c.description), 140)} : {}),
                 ...(info ? {paginas: info.get(c.id)?.length ?? 0} : {}),
-                ...(withTitles ? {titulos: (info.get(c.id) ?? []).slice(0, MAX_TITLES)} : {}),
+                ...(withTitles ? {titulos: titles(info.get(c.id) ?? [], `chapter_id=${c.id}`)} : {}),
               })),
             }
           : {num_capitulos: own.length}),
         ...(info ? {paginas_sin_capitulo: info.get(0)?.length ?? 0} : {}),
-        ...(withTitles && info.get(0)?.length ? {titulos_sin_capitulo: info.get(0).slice(0, MAX_TITLES)} : {}),
+        ...(withTitles && info.get(0)?.length ? {titulos_sin_capitulo: titles(info.get(0), `book_id=${b.id}`)} : {}),
       };
     };
     const shelved = new Set(shelves.flatMap(s => s.books));
@@ -208,7 +215,7 @@ export class WikiStructure {
         return {
           id: s.id,
           nombre: s.name,
-          ...(s.description && !compact ? {descripcion: short(s.description, 140)} : {}),
+          ...(s.description && !compact ? {descripcion: short(sanitizeForModel(s.description), 140)} : {}),
           ...(writing ? {se_pueden_crear_libros: sc.all || sc.shelves.has(s.id)} : {}),
           ...(s.error ? {aviso: 'No se han podido leer sus libros.'} : {}),
           ...(!compact || focusShelves.has(s.id) ? {libros: list.map(bookNode)} : {num_libros: list.length}),
@@ -223,13 +230,16 @@ export class WikiStructure {
       ...(compact
         ? {
             resumido:
-              'La wiki es grande: solo se despliegan los estantes y libros relacionados con topic, book_id o shelf_id. Para ver otra parte, repite con shelf_id (los libros de un estante) o book_id (los capítulos y páginas de un libro).',
+              'La wiki es grande: solo se despliegan los estantes y libros relacionados con topic, book_id o shelf_id. Para ver otra parte, repite con shelf_id (los libros de un estante) o book_id (los capítulos y páginas de un libro); la lista completa de libros, también los que no están en un estante, la da list_content con kind=books.',
           }
         : {}),
       ...(truncated
-        ? {aviso: 'La wiki es muy grande: el mapa no incluye todos los estantes, libros o capítulos.'}
+        ? {
+            aviso:
+              'La wiki es muy grande: el mapa no incluye todos los estantes, libros o capítulos. list_content los da todos, paginados.',
+          }
         : {}),
-      ...(pages ? {} : {nota: 'El índice todavía se está cargando: faltan los recuentos de páginas.'}),
+      ...(pages ? {} : {nota: `${this.indexState()}: faltan los recuentos de páginas.`}),
       ...(writing
         ? {
             alcance_escritura: sc.all
@@ -238,6 +248,14 @@ export class WikiStructure {
           }
         : {}),
     };
+  }
+
+  /** Por qué no hay índice: desactivado, demasiado grande o arrancando. */
+  indexState() {
+    if (!this.index) return 'El índice por secciones está desactivado';
+    return this.index.tooLarge
+      ? 'La wiki supera el tamaño del índice por secciones'
+      : 'El índice todavía se está cargando';
   }
 
   /** Títulos de las páginas indexadas, por libro y capítulo (0 = sin capítulo). Null si el índice no está listo. */

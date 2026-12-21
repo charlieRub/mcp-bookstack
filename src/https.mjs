@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import {z} from 'zod';
 import {AppError, writeLog} from './errors.mjs';
-import {createMcpHttpHandler, deny, checkRequest} from './mcp-handler.mjs';
+import {createMcpHttpHandler, deny, checkRequest, logRejection} from './mcp-handler.mjs';
 
 const schema = z
   .object({
@@ -59,9 +59,12 @@ export function startHttps(config, input, {audit = writeLog} = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     const fingerprint = req.socket.getPeerCertificate()?.fingerprint256?.replaceAll(':', '').toLowerCase();
-    if (!req.socket.authorized || !fingerprints.has(fingerprint)) return deny(res, 403, 'Cliente no autorizado.');
-    const rejection = checkRequest(req, hosts);
-    if (rejection) return deny(res, ...rejection);
+    const known = req.socket.authorized && fingerprints.has(fingerprint);
+    const rejection = known ? checkRequest(req, hosts) : [403, 'Cliente no autorizado.'];
+    if (rejection) {
+      logRejection(audit, req, rejection);
+      return deny(res, ...rejection);
+    }
     void clientFingerprint.run(fingerprint, () => mcpHandler.handle(req, res));
   });
   server.maxConnections = o.max_connections;

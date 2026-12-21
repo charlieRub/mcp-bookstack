@@ -98,7 +98,10 @@ test('Retry-After respeta segundos y fecha; presupuesto corta una espera larga',
   });
   try {
     const start = Date.now();
-    await assert.rejects(new BookStackApi(config(mock.url, {request_budget_ms: 150})).get('books'), {code: 'TIMEOUT'});
+    await assert.rejects(new BookStackApi(config(mock.url, {request_budget_ms: 150})).get('books'), {
+      code: 'RATE_LIMITED',
+      message: /esperar 60 s/,
+    });
     assert(Date.now() - start < 1500);
   } finally {
     await mock.close();

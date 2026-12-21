@@ -4,7 +4,8 @@
 import {AppError} from './errors.mjs';
 import {decodeHtml, htmlToLine} from './text.mjs';
 
-const MAX_LISTED = 30;
+/** Capturas de una página que se pueden pedir. Muy por encima de una guía real: solo protege de una página hecha para bloquear. */
+export const MAX_IMAGES = 1000;
 const attr = (tag, name) => {
   const m = tag.match(new RegExp(`\\s${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'));
   return m ? decodeHtml(m[2] ?? m[3] ?? m[4] ?? '') : null;
@@ -17,6 +18,13 @@ const cleanAlt = s =>
     .replace(/\(/g, '‹')
     .replace(/\)/g, '›')
     .trim();
+const safeDecodeURI = s => {
+  try {
+    return decodeURI(s);
+  } catch {
+    return s;
+  }
+};
 const lastChars = (s, n) => Array.from(s).slice(-n).join('');
 
 // Normalises thumbnail variants (scaled-1680-/, thumbs-150-150/) to the original upload path.
@@ -34,7 +42,7 @@ export function extractImages(html, baseUrl, publicUrl) {
   let heading = null,
     last = 0,
     m;
-  while ((m = re.exec(String(html ?? ''))) && out.length < MAX_LISTED) {
+  while ((m = re.exec(String(html ?? ''))) && out.length < MAX_IMAGES) {
     if (m[1]) {
       heading = htmlToLine(m[2]).slice(0, 160);
       last = re.lastIndex;
@@ -104,12 +112,15 @@ export async function fetchPageImage(api, config, {page_id, index}, signal) {
   const img = images[index];
   if (!img) throw new AppError('NOT_FOUND', `La página tiene ${images.length} imagen(es); índice fuera de rango.`);
   if (!img.retrievable) throw new AppError('IMAGE_NOT_RETRIEVABLE', img.note);
-  // Resolve the gallery ID through the visibility-filtered list (by URL, then by page as fallback).
-  const fullUrl = new URL(img._path, config.base_url).href;
-  let found = (await api.get('image-gallery', {'filter[url]': fullUrl, count: 5}, {signal}))?.data ?? [];
+  // Resolve the gallery ID through the visibility-filtered list (by path, then by page as fallback).
+  // Por su ruta, que no depende de la URL de acceso; una página copiada enlaza capturas subidas a la original.
+  const galleryPath = safeDecodeURI(img._path.slice(new URL(config.base_url).pathname.replace(/\/$/, '').length));
+  let found = (await api.get('image-gallery', {'filter[path]': galleryPath, count: 5}, {signal}))?.data ?? [];
   if (!found.length) {
     const byPage = (await api.get('image-gallery', {'filter[uploaded_to]': page_id, count: 100}, {signal}))?.data ?? [];
-    found = byPage.filter(x => x?.path === img._path || (x?.url && new URL(x.url).pathname === img._path));
+    found = byPage.filter(
+      x => x?.path === img._path || (x?.url && URL.canParse(x.url) && new URL(x.url).pathname === img._path),
+    );
   }
   const entry = found.find(x => Number.isSafeInteger(x?.id) && x.id > 0);
   if (!entry)

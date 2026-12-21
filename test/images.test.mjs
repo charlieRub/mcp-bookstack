@@ -48,7 +48,7 @@ function fakeApi({
     get: async (path, params, opts) => {
       calls.push(path);
       if (path === 'pages/1') return {id: 1, name: 'P', html};
-      if (path === 'image-gallery') return {data: params['filter[url]'] ? gallery : [], total: gallery.length};
+      if (path === 'image-gallery') return {data: params['filter[path]'] ? gallery : [], total: gallery.length};
       if (path === 'image-gallery/5/data') {
         assert.equal(opts.binary, true);
         assert.equal(opts.maxBytes, 20000);

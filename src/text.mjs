@@ -1,10 +1,10 @@
 // Utilidades de texto compartidas. Única definición de cada una: no se repiten en otros módulos.
 
-/** Minúsculas y sin tildes, para comparar. */
+/** Minúsculas, sin tildes ni caracteres invisibles, para comparar. */
 export const fold = s =>
   String(s ?? '')
     .normalize('NFD')
-    .replace(/\p{M}/gu, '')
+    .replace(/[\p{M}\p{Cf}]/gu, '')
     .toLowerCase();
 
 /** Como fold, y además colapsa espacios: para comparar títulos y nombres. */
@@ -15,6 +15,12 @@ export const cut = (s, n) =>
   Array.from(String(s ?? ''))
     .slice(0, n)
     .join('');
+
+/** Como cut, pero con «…» si se queda algo fuera: para lo que lee el modelo o la persona. */
+export const shorten = (s, n) => {
+  const text = cut(s, n);
+  return text.length < String(s ?? '').length ? text + '…' : text;
+};
 
 const HTML_ENTITIES = {
   '&nbsp;': ' ',
@@ -34,10 +40,17 @@ export const htmlToLine = html =>
     .replace(/\s+/g, ' ')
     .trim();
 
-/** HTML → texto conservando los saltos de los bloques. Con titulos=true, <h1>–<h6> pasan a «# título». */
+/**
+ * HTML → texto conservando los saltos de los bloques y las columnas de las tablas («a | b»). Con markHeadings,
+ * <h1>–<h6> pasan a «# título» y <pre> a un bloque ```: un comentario «# …» de un script no es un título.
+ */
 export function htmlToText(html, {markHeadings = false} = {}) {
-  let s = String(html ?? '');
-  if (markHeadings) s = s.replace(/<h[1-6]\b[^<>]*>/gi, '\n# ');
+  let s = String(html ?? '').replace(/<\/t[dh]>\s{0,20}(?=<t[dh]\b)/gi, ' | ');
+  if (markHeadings)
+    s = s
+      .replace(/<h[1-6]\b[^<>]*>/gi, '\n# ')
+      .replace(/<pre\b[^<>]*>/gi, '\n```\n')
+      .replace(/<\/pre>/gi, '\n```\n');
   s = s.replace(/<(?:br\s*\/?|\/(?:p|li|tr|h[1-6]|pre|div))>/gi, '\n').replace(/<[^<>]+>/g, ' ');
   return decodeHtml(s)
     .split('\n')
@@ -84,6 +97,27 @@ export function codeBlocks(lines) {
   return {inCode, unclosed: fence !== null};
 }
 
+const ACTIVE =
+  /<\s{0,9}\/?(?:script|object|embed|base)\b|<[a-z][^<>]*[\s/"']on[a-z]{3,30}\s{0,9}=|(?:\]\(|\]:|\b(?:href|src|action|formaction|data)\s{0,9}=)[\s"'<]{0,9}(?:javascript|vbscript|data:text\/html)\b/i;
+
+/** Líneas con HTML o enlaces que ejecutan código (script, on…=, javascript:), sin contar el código de ejemplo. */
+export function activeHtml(lines) {
+  const {inCode} = codeBlocks(lines);
+  return lines.filter(
+    (l, i) =>
+      !inCode[i] &&
+      ACTIVE.test(
+        l
+          .replace(/(`{1,3})[^`]{1,500}\1/g, ' ')
+          .replace(/&#(x[0-9a-f]{1,6}|\d{1,7});?/gi, (m, n) => {
+            const c = n[0].toLowerCase() === 'x' ? parseInt(n.slice(1), 16) : Number(n);
+            return c > 31 && c < 127 ? String.fromCharCode(c) : '';
+          })
+          .replace(/&colon;/gi, ':'),
+      ),
+  );
+}
+
 /** Títulos de un Markdown ya partido en líneas, sin contar los «#» de los bloques de código. */
 export function listHeadings(lines) {
   const {inCode} = codeBlocks(lines);
@@ -93,13 +127,91 @@ export function listHeadings(lines) {
   });
 }
 
+/** Caracteres de formato invisibles: ancho cero, marcas de dirección, guion opcional y etiquetas Unicode U+E0000–E007F. */
+const INVISIBLE = /[\u{E0000}-\u{E007F}\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u00AD]/gu;
+export const stripInvisible = s => String(s ?? '').replace(INVISIBLE, '');
+
 /**
- * Quita lo que una persona no ve en la página pero el modelo sí leería: caracteres de formato invisibles (ancho cero,
- * marcas de dirección, etiquetas Unicode U+E0000–E007F) y comentarios HTML. Es la vía típica para esconder
- * instrucciones en un documento (prompt injection indirecta). Los saltos de línea y tabuladores se conservan.
+ * Quita los comentarios HTML, que no se ven en la página. Los de un bloque o fragmento de código sí se ven (un
+ * server.xml de ejemplo) y se conservan. Recorre el texto una sola vez: con expresiones regulares, una página llena de
+ * «<!--» sin cerrar bloqueaba el servidor.
  */
-export const sanitizeForModel = s =>
-  String(s ?? '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/[\u{E0000}-\u{E007F}]/gu, '')
-    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u00AD]/g, '');
+const CLOSE = /--!?>/g;
+function stripComments(text) {
+  if (!text.includes('<!--')) return text;
+  const lastClose = Math.max(text.lastIndexOf('-->'), text.lastIndexOf('--!>')); // los dos cierres de HTML
+  let fence = null,
+    hidden = false,
+    start = 0;
+  return text
+    .split('\n')
+    .map(line => {
+      const lineStart = start;
+      start += line.length + 1;
+      if (!hidden) {
+        const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+        if (fence) {
+          if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !m[2].trim()) fence = null;
+          return line;
+        }
+        if (m && !(m[1][0] === '`' && m[2].includes('`'))) {
+          fence = m[1];
+          return line;
+        }
+      }
+      // Sin cerrar, solo oculta el resto de la página si empieza un bloque HTML; en medio de un párrafo se ve tal cual.
+      const first = line.indexOf('<!--');
+      const opensBlock =
+        first >= 0 && (/^\s*<[a-z/]/i.test(line) || /^\s*(?:(?:[-*+>]|\d{1,9}[.)])\s*)*$/.test(line.slice(0, first)));
+      let out = '',
+        code = false; // dentro de `código` en esta línea
+      for (let i = 0; i < line.length;) {
+        if (hidden) {
+          CLOSE.lastIndex = i;
+          const end = CLOSE.exec(line);
+          if (!end) break;
+          hidden = false;
+          i = CLOSE.lastIndex;
+        } else if (!code && line.startsWith('<!--', i) && (lineStart + i < lastClose || opensBlock)) {
+          hidden = true;
+          i += 4;
+        } else {
+          if (line[i] === '`') code = !code && line.includes('`', i + 1);
+          out += line[i++];
+        }
+      }
+      return out;
+    })
+    .join('\n');
+}
+
+/**
+ * Quita lo que una persona no ve en la página pero el modelo sí leería: caracteres invisibles y comentarios HTML. Es la
+ * vía típica para esconder instrucciones en un documento (prompt injection indirecta). Los saltos de línea y
+ * tabuladores se conservan.
+ */
+export const sanitizeForModel = s => stripInvisible(stripComments(String(s ?? '')));
+
+/**
+ * Dónde está `find` en `text`, sin contar los caracteres invisibles ni distinguir el espacio duro del normal: el modelo
+ * copia lo que leyó, que ya no los lleva. Devuelve los tramos [inicio, fin) de `text`.
+ */
+export function locate(text, find) {
+  const positions = []; // posición en text de cada carácter que cuenta
+  let plain = '';
+  for (let i = 0; i < text.length; i++) {
+    const pair = text.charCodeAt(i) === 0xdb40; // primera mitad de una etiqueta Unicode U+E0000–E007F
+    if (pair || stripInvisible(text[i]) === '') {
+      if (pair) i++;
+      continue;
+    }
+    positions.push(i);
+    plain += text[i] === '\u00a0' ? ' ' : text[i];
+  }
+  const wanted = stripInvisible(find).replace(/\u00a0/g, ' ');
+  const out = [];
+  if (wanted)
+    for (let at = plain.indexOf(wanted); at >= 0; at = plain.indexOf(wanted, at + wanted.length))
+      out.push([positions[at], positions[at + wanted.length - 1] + 1]);
+  return out;
+}

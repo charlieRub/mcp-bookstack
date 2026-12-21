@@ -5,18 +5,23 @@
 
 import {randomUUID, createHash} from 'node:crypto';
 import {AppError} from './errors.mjs';
-import {codeBlocks, cut, foldTitle as fold} from './text.mjs';
-import {createProposalStore, lockKeysOf, sameConversation, targetOf} from './proposal-store.mjs';
+import {activeHtml, codeBlocks, cut, listHeadings, shorten, foldTitle as fold} from './text.mjs';
+import {countMisses, createProposalStore, lockKeysOf, sameConversation, targetOf} from './proposal-store.mjs';
+import {applyHtmlOp, addHtmlChangelog, escHtml} from './html-edit.mjs';
 import {
   CHANGELOG,
   addChangelog,
   analyzeChange,
+  takeChangelogRows,
   applyOp,
   changelogLine,
   cleanBook,
   cleanChapter,
   cleanHeading,
   describeChange,
+  brokenSteps,
+  lostSections,
+  mapImages,
   mergeTags,
   normalizeLineBreaks,
   previewText,
@@ -24,10 +29,13 @@ import {
   stripChangelog,
   tagsText,
 } from './markdown-edit.mjs';
+import {originalPath} from './images.mjs';
 import {findSecret} from './secrets.mjs';
 import {WikiStructure} from './structure.mjs';
 
-const MAX_PENDING = 100;
+const MAX_PENDING = 200;
+const MAX_PENDING_PER_PERSON = 20; // nadie agota las propuestas de los demás; al pasar, caduca la suya más antigua
+const MAX_OPERATIONS = 40; // sumando las correcciones de una misma propuesta
 const MAX_CHANGES_PER_APPLY = 5; // un «sí» que confirma un cambio repartido en varias páginas
 // Errores tras los que no se sabe si BookStack llegó a guardar: no se puede repetir a ciegas.
 const UNCERTAIN_ERRORS = new Set(['TIMEOUT', 'UPSTREAM_UNAVAILABLE', 'UPSTREAM_ERROR', 'BAD_RESPONSE']);
@@ -63,22 +71,68 @@ const wordsOf = s =>
 /** Lo que añade una operación, tal como la pidió el modelo. */
 const addedText = op => op.markdown ?? op.replace ?? (op.row ? op.row.join(' | ') : undefined);
 
+const MAX_DESCRIBED = 12; // cambios que se listan en el formulario
 /** Los cambios de una modificación en palabras, para el formulario de confirmación. */
+/** ![texto](adjunto:2): la captura 2 que la persona ha adjuntado en este chat. */
+const ATTACHMENT = /^adjunto:([1-9]\d{0,2})$/i;
+
+/** Pone la dirección de cada captura subida; las que no se han podido subir quedan marcadas como pendientes. */
+const placeUploads = p =>
+  mapImages(p.markdown, ({alt, src}) => {
+    const n = Number(ATTACHMENT.exec(src)?.[1]);
+    if (!p.uploads.some(x => x.n === n)) return undefined;
+    const url = p.uploaded?.get(n);
+    const text = alt.replace(/[*|<>[\]]/g, '').trim() || `Captura ${n}`;
+    if (p.isHtml)
+      return url
+        ? `<img src="${escHtml(url)}" alt="${escHtml(text)}">`
+        : `<em>(Captura pendiente: ${escHtml(text)})</em>`;
+    return url ? `![${text}](${url})` : `*(Captura pendiente: ${text})*`;
+  });
+
+function uploadResult(p, unplaced) {
+  if (!p.uploads?.length) return {};
+  const failed = p.uploads.filter(x => unplaced || !p.uploaded?.has(x.n));
+  return {
+    capturas_subidas: p.uploads.length - failed.length,
+    ...(failed.length
+      ? {
+          capturas_pendientes: failed.map(x => x.alt),
+          aviso_capturas: `El texto se ha guardado, pero ${failed.length} captura(s) no se han podido subir${p.uploadError === 'ACCESS_DENIED' ? ' (al usuario de BookStack del MCP le falta el permiso de crear imágenes)' : ''}: en su sitio pone «Captura pendiente». Dile a la persona que las pegue ahí desde BookStack.`,
+        }
+      : {}),
+  };
+}
+
+/** Lo que el asistente quiere que la persona sepa antes de aceptar. Va aparte y con su nombre: no es un hecho del servidor. */
+const personNote = t => {
+  const note = String(t ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return note ? [`Aviso del asistente: ${shorten(note, 1000)}`] : [];
+};
+
+// Errores que no tocan la propuesta anterior: se corrige partiendo de ella.
+const KEEPS_PENDING = new Set(['WRITE_DISABLED', 'PREVIOUS_CHANGES_LOST', 'STEPS_REPEATED', 'USE_ATTACHMENT']);
+
+const tagList = tags => (tags ?? []).map(({name, value}) => ({name, value}));
+
 function describeOps(preview) {
   const short = v =>
-    `«${cut(
+    `«${shorten(
       String(v ?? '')
         .replace(/\s+/g, ' ')
         .trim(),
-      110,
+      220,
     )}»`;
   const added = v => short(v.nuevo ?? v.despues);
   const where = v => (v.seccion ? ` en la sección «${v.seccion}»` : '');
   const text = {
-    replace_text: v => `Cambia ${short(v.antes)} por ${added(v)}`,
+    replace_text: v => `Cambia:\n    Antes: ${short(v.antes)}\n    Después: ${added(v)}`,
     append_to_section: v => `Añade${where(v)}: ${added(v)}`,
     add_section: v => `Añade la sección: ${added(v)}`,
     replace_section: v => `Reescribe${where(v) || ' una sección'}: ${added(v)}`,
+    remove_section: v => `Elimina la sección «${v.seccion}» (recuperable en el historial de BookStack)`,
     add_table_row: v => `Añade una fila${where(v)}: ${added(v)}`,
     append: v => `Añade al final: ${added(v)}`,
     renombrar_pagina: v => `Cambia el título a ${short(v.despues)}`,
@@ -86,10 +140,14 @@ function describeOps(preview) {
     crear_y_mover_a_capitulo: v => `La mueve al capítulo nuevo ${short(v.despues)}`,
     etiquetas: v => `Etiquetas: ${short(v.despues)}`,
   };
-  return preview
-    .filter(v => text[v.operacion])
-    .slice(0, 6)
-    .map(v => text[v.operacion](v));
+  const all = preview.filter(v => text[v.operacion]).map(v => text[v.operacion](v));
+  // La persona confirma con este texto: si no caben todos los cambios, tiene que saberlo.
+  return all.length > MAX_DESCRIBED
+    ? [
+        ...all.slice(0, MAX_DESCRIBED),
+        `… y ${all.length - MAX_DESCRIBED} cambio(s) más: están en la propuesta del chat`,
+      ]
+    : all;
 }
 
 export function similarNames(name, items, max = 3) {
@@ -140,7 +198,7 @@ export class WriteService {
     try {
       return await fn();
     } catch (e) {
-      if (e?.code !== 'WRITE_DISABLED') this.discardPending(requester);
+      if (!KEEPS_PENDING.has(e?.code)) this.discardPending(requester);
       throw e;
     }
   }
@@ -231,7 +289,7 @@ export class WriteService {
       }
     }
     const w = fold(rawName);
-    const exact = bookChapters.filter(c => fold(c.name) === w);
+    const exact = bookChapters.filter(c => fold(cleanChapter(c.name)) === w);
     // Si piden crear «Redes WiFi», un «Redes» que ya existe no vale: el parecido solo sirve para localizar.
     const hits =
       exact.length || create_chapter
@@ -283,6 +341,8 @@ export class WriteService {
       if (same) this.superseded.set(k, id);
       if (same || v.expires < now) this.pending.delete(k);
     }
+    const own = [...this.pending].filter(([, v]) => p.owner && v.owner === p.owner && !v.inFlight);
+    for (const [k] of own.slice(0, Math.max(0, own.length - MAX_PENDING_PER_PERSON + 1))) this.pending.delete(k);
     if (this.pending.size >= MAX_PENDING)
       throw new AppError('BUSY', 'Demasiadas propuestas pendientes; inténtalo dentro de unos minutos.', true);
     while (this.superseded.size > 200) this.superseded.delete(this.superseded.keys().next().value);
@@ -302,6 +362,16 @@ export class WriteService {
       throw new AppError(
         'INVALID',
         'El cambio deja un bloque de código sin cerrar o mal emparejado: cada bloque debe empezar y terminar con su línea ```. Corrígelo y repite la propuesta.',
+      );
+  }
+
+  /** Nada que se ejecute en el navegador de quien lee. BookStack ya lo quita al mostrar la página; aquí no llega a guardarse. */
+  checkActiveHtml(before, after) {
+    const found = activeHtml(after);
+    if (found.length > activeHtml(before).length)
+      throw new AppError(
+        'ACTIVE_CONTENT',
+        `El texto lleva código que se ejecutaría en el navegador («${shorten(found.at(-1), 60)}») y BookStack no lo mostraría. Si es un ejemplo, ponlo entre \`comillas invertidas\` o en un bloque de código; si no, quítalo.`,
       );
   }
 
@@ -338,13 +408,219 @@ export class WriteService {
 
   async markdownOf(page, signal) {
     if (page.markdown) return {md: page.markdown, converted: false};
-    const md = await this.api.get(`pages/${page.id}/export/markdown`, {}, {text: true, signal});
-    return {md: String(md), converted: true};
+    const md = await this.api.get(`pages/${page.id}/export/markdown`, {}, {text: true, signal}).catch(e => {
+      if (e?.code !== 'ACCESS_DENIED') throw e;
+      throw new AppError(
+        'ACCESS_DENIED',
+        'La página está escrita en el editor visual y el usuario de BookStack del MCP no tiene permiso para exportarla, así que no se puede editar sin perder su formato. Dile a la persona que la edite en BookStack o que pida al administrador el permiso «Exportar contenido» para ese usuario.',
+      );
+    });
+    // La exportación pone el título de la página como primera línea: guardarla así lo repetiría en el texto.
+    const title = `# ${page.name}\n`;
+    return {
+      md: String(md).startsWith(title) ? String(md).slice(title.length).trimStart() : String(md),
+      converted: true,
+    };
+  }
+
+  /**
+   * El MCP no recibe los ficheros que la persona adjunta en el chat, y los modelos se inventan su ruta («../images/red.png»).
+   * Una imagen nueva que no está en la galería de BookStack se cambia por una marca visible con su descripción.
+   * `current` es el Markdown actual de la página: lo que ya estaba no se toca.
+   */
+  async checkImages(texts, current, attached, who, signal) {
+    const chat = this.attachments.list(who);
+    const uploads = new Map();
+    const bases = [this.config.public_url, this.config.base_url].filter(Boolean).map(u => new URL(u));
+    const galleryPath = src => {
+      try {
+        const u = new URL(src, bases[0]);
+        const b = bases.find(x => x.origin === u.origin);
+        if (!b) return null;
+        const path = originalPath(u.pathname.slice(b.pathname.replace(/\/$/, '').length));
+        return path.startsWith('/uploads/images/') ? decodeURI(path) : null;
+      } catch {
+        return null;
+      }
+    };
+    const sources = t => {
+      const found = new Set();
+      mapImages(t, ({src}) => {
+        found.add(src);
+      });
+      return found;
+    };
+    const existing = sources(current);
+    const valid = new Map(texts.flatMap(t => [...sources(t)]).map(src => [src, null]));
+    for (const src of valid.keys()) {
+      const path = galleryPath(src);
+      let ok;
+      const n = ATTACHMENT.exec(src)?.[1];
+      if (existing.has(src)) ok = true;
+      else if (n) {
+        const item = chat.find(x => x.n === Number(n));
+        if (!item)
+          throw new AppError(
+            'UNKNOWN_ATTACHMENT',
+            chat.length
+              ? `No hay «${src}» en este chat: hay ${chat.length} captura(s), de adjunto:1 a adjunto:${chat.length}. Repite TÚ la propuesta con el número correcto.`
+              : `No ha llegado ninguna captura de este chat al servidor. Repite TÚ la propuesta sin «${src}»: pon attached_images con las imágenes que adjuntó la persona y deja en su sitio la marca *(Captura pendiente: qué muestra)*.`,
+          );
+        uploads.set(item.n, item);
+        ok = true;
+      } else if (path) {
+        // Si la galería no responde no se sabe: se deja la imagen como está.
+        const r = await this.api.get('image-gallery', {'filter[path]': path, count: 1}, {signal}).catch(() => null);
+        ok = !r || (r.data ?? []).length > 0;
+      } else
+        ok =
+          /^data:image\//i.test(src) ||
+          (/^https?:\/\//i.test(src) && (!bases.some(b => src.startsWith(b.origin)) || /\/attachments\/\d+/.test(src)));
+      valid.set(src, ok);
+    }
+    const missing = [];
+    const out = texts.map(t => {
+      // Marcas que el modelo ha escrito a mano y que no estaban ya en la página.
+      for (const m of t.matchAll(/\*\(Captura pendiente: ([^\n*]{0,600})\)\*/g))
+        if (!current.includes(m[0])) missing.push(m[1]);
+      return mapImages(t, ({alt, src}) => {
+        if (valid.get(src)) return undefined;
+        const text = alt.replace(/[*|<>]/g, '').trim() || 'sin descripción';
+        missing.push(text);
+        return `*(Captura pendiente: ${text})*`;
+      });
+    });
+    const left = chat.filter(x => !uploads.has(x.n)).map(x => `adjunto:${x.n}`);
+    // Un hueco habiendo capturas del chat sin usar suele ser un descuido: se dice una vez por mensaje, y si insiste se respeta.
+    const turn = `${who.owner}|${who.chat}|${who.mensaje}`;
+    if (missing.length && left.length && countMisses(this.attachmentHints, turn, true) === 1)
+      throw new AppError(
+        'USE_ATTACHMENT',
+        `${missing.length} captura(s) del texto no dicen qué imagen son (${missing.map(x => `«${shorten(x, 80)}»`).join(', ')}) y en este chat hay ${left.join(', ')}, que sí se pueden subir. Repite TÚ ahora la propuesta con ![qué se ve](adjunto:N) en el paso de cada una y attached_images=0. Si ninguna es esa imagen, repite la propuesta igual.`,
+      );
+    // Las que no han llegado al servidor: el modelo las declara y no puede dejar más huecos que capturas hay.
+    if (missing.length > attached)
+      throw new AppError(
+        'TOO_MANY_IMAGES',
+        `El texto tiene ${missing.length} captura(s) que no están en BookStack (${missing.map(x => `«${shorten(x, 80)}»`).join(', ')}) y attached_images dice que la persona adjuntó ${attached}. Repite TÚ ahora la propuesta: cuenta las imágenes que hay de verdad en sus mensajes, ponlo en attached_images y deja una sola marca por cada una, en el paso que muestra. Quita las demás: no pidas capturas que la persona no ha dado.`,
+      );
+    const alts = new Map();
+    for (const t of out)
+      mapImages(t, ({alt, src}) => {
+        const n = Number(ATTACHMENT.exec(src)?.[1]);
+        if (uploads.has(n) && !alts.has(n)) alts.set(n, alt.replace(/\s+/g, ' ').trim() || `Captura ${n}`);
+      });
+    const toUpload = [...alts].map(([n, alt]) => ({
+      n,
+      alt,
+      data: uploads.get(n).data,
+      type: uploads.get(n).type,
+      hash: uploads.get(n).hash,
+    }));
+    return {
+      texts: out,
+      uploads: toUpload,
+      detail: toUpload.length
+        ? [`Sube ${toUpload.length} captura(s) del chat: ${toUpload.map(x => `«${shorten(x.alt, 80)}»`).join(', ')}`]
+        : [],
+      notice: {
+        ...(toUpload.length
+          ? {
+              capturas_del_chat: toUpload.map(x => `adjunto:${x.n}: ${x.alt}`),
+              aviso_subida:
+                'Estas capturas se suben a BookStack al aceptar. Di a la persona cuáles son y en qué paso van, y que compruebe que no se ve en ellas ninguna contraseña.',
+            }
+          : {}),
+        ...(left.length && (toUpload.length || attached || missing.length)
+          ? {
+              capturas_sin_usar: `En este chat también hay ${left.join(', ')}. Si alguna es de esta página, repite la propuesta con ![qué muestra](adjunto:N) en su paso.`,
+            }
+          : {}),
+        ...(missing.length
+          ? {
+              capturas_pendientes: missing,
+              aviso_capturas:
+                'Estas capturas no se pueden subir desde aquí: en el sitio de cada captura queda la marca «Captura pendiente: …». Dile a la persona que, después de guardar, edite la página en BookStack y pegue cada captura sobre su marca.',
+            }
+          : {}),
+      },
+    };
+  }
+
+  /** Vuelve a dejar una página como estaba antes del último cambio que guardó esta persona, si nadie la ha tocado después. */
+  proposeUndo({page_id, ticket, aviso_persona}, signal, owner = null, origin = {}) {
+    return this.withRollbackOnError({owner, ...origin, target: targetOf({kind: 'update', page_id})}, async () => {
+      this.checkEnabled();
+      if (aviso_persona) this.checkText(aviso_persona);
+      const u = this.undo.get(page_id);
+      if (!u || u.owner !== owner)
+        throw new AppError(
+          'NOTHING_TO_UNDO',
+          'No hay un cambio reciente de esta persona en esa página que se pueda deshacer desde aquí. Se puede restaurar una revisión anterior en BookStack, en el historial de la página. Una página recién creada no se deshace: la borra el responsable del libro.',
+        );
+      const page = await this.api.get(`pages/${page_id}`, {}, {signal});
+      await this.allowed(page.book_id, signal);
+      if (page.revision_count !== u.revision)
+        throw new AppError(
+          'STALE',
+          'La página ha cambiado después de ese cambio: deshacerlo entero borraría lo posterior. Lee la página y propón con operations quitar solo lo que sobra, o que se restaure la revisión en BookStack.',
+        );
+      const tk = this.checkTicket(ticket);
+      const entry = {
+        cambio: `Deshecho el cambio anterior: ${shorten(u.cambio, 300)}`,
+        ticket: tk,
+        deshacer: `Restaurar la revisión ${page.revision_count} desde el historial de la página`,
+      };
+      const author = this.authorOf(owner, origin);
+      const markdown = u.isHtml
+        ? addHtmlChangelog(u.markdown, entry, author)
+        : addChangelog(u.markdown.replace(/\r\n/g, '\n').split('\n'), entry, author).join('\n');
+      const what = [
+        'Deja el texto como estaba antes del último cambio',
+        ...(u.name !== page.name ? [`Vuelve a llamarse «${u.name}»`] : []),
+        ...((u.chapter_id ?? null) !== (page.chapter_id ?? null) ? ['Vuelve al sitio donde estaba'] : []),
+        `Se deshace: «${shorten(u.cambio, 200)}»`,
+      ];
+      const moved = (u.chapter_id ?? null) !== (page.chapter_id ?? null);
+      const id = this.store({
+        owner,
+        ...origin,
+        kind: 'update',
+        isHtml: Boolean(u.isHtml),
+        page_id,
+        ticket: tk,
+        book_id: page.book_id,
+        revision: page.revision_count,
+        origMarkdown: String(u.isHtml ? (page.html ?? '') : (page.markdown ?? '')),
+        markdown,
+        tags: u.tags,
+        cambio: entry.cambio,
+        previo: {name: page.name, chapter_id: page.chapter_id, tags: tagList(page.tags)},
+        ...(u.name !== page.name ? {name: u.name} : {}),
+        ...(moved && u.chapter_id ? {chapter_id: u.chapter_id} : {}),
+        ...(moved && !u.chapter_id ? {sin_capitulo: true} : {}),
+        summary: cut(entry.cambio, 170),
+        detalle: [...what, ...personNote(aviso_persona)],
+      });
+      return {
+        aplicado: false,
+        estado: 'Propuesta pendiente de confirmación: todavía no se ha guardado nada.',
+        change_id: id,
+        pagina: {id: page.id, nombre: page.name, url: `${this.config.public_url}/link/${page.id}`},
+        resumen: what,
+        contenido: previewText(markdown, 25000),
+        caduca_en_segundos: Math.round(this.config.proposal_ttl_ms / 1000),
+        modo_prueba: this.config.write_dry_run,
+        siguiente_paso:
+          'Di a la persona qué cambio se deshace y pregunta si lo aplicas. Solo si responde que sí, llama a apply_change con este change_id y confirmed=true.',
+      };
+    });
   }
 
   proposeUpdate(
     {
       page_id,
+      attached_images = 0,
       operations = [],
       changelog,
       ticket,
@@ -354,6 +630,8 @@ export class WriteService {
       chapter_id,
       chapter_name,
       create_chapter = false,
+      aviso_persona,
+      corrige,
     },
     signal,
     owner = null,
@@ -361,6 +639,50 @@ export class WriteService {
   ) {
     return this.withRollbackOnError({owner, ...origin, target: targetOf({kind: 'update', page_id})}, async () => {
       this.checkEnabled();
+      const before = [...this.pending].find(
+        ([, v]) => v.kind === 'update' && v.page_id === page_id && v.pedido && sameConversation(v, {owner, ...origin}),
+      );
+      if (corrige) {
+        if (before?.[0] !== corrige)
+          throw new AppError(
+            'INVALID',
+            'corrige debe ser el change_id de la última propuesta sin guardar de esta página en esta conversación, y esa ya no está. Repite TÚ la propuesta completa, sin corrige.',
+          );
+        // Corregir suma: primero lo que ya se había propuesto y después lo nuevo.
+        const p = before[1].pedido;
+        operations = [...p.operations, ...operations];
+        if (operations.length > MAX_OPERATIONS)
+          throw new AppError(
+            'INVALID',
+            `Son demasiadas correcciones seguidas (${operations.length} cambios). Guarda lo que ya está bien o repite la propuesta completa con replace_section, sin corrige.`,
+          );
+        changelog = {...p.changelog, ...changelog};
+        ticket ??= p.ticket;
+        tags = p.tags || tags ? {...p.tags, ...tags} : undefined;
+        name ??= p.name;
+        if (!chapter_id && !chapter_name) ({chapter_id, chapter_name, create_chapter} = p);
+        attached_images = Math.max(attached_images, p.attached_images);
+        summary ??= p.summary;
+        aviso_persona ??= p.aviso_persona;
+      }
+      const pedido = {
+        operations,
+        changelog,
+        ticket,
+        tags,
+        name,
+        chapter_id,
+        chapter_name,
+        create_chapter,
+        attached_images,
+        summary,
+        aviso_persona,
+      };
+      const own = takeChangelogRows(operations);
+      if (own.fromRow) {
+        operations = own.operations;
+        changelog = {...own.fromRow, ...changelog, ...(ticket ? {ticket} : {})};
+      }
       operations = operations.map(o => ({
         ...o,
         ...(o.markdown !== undefined ? {markdown: normalizeLineBreaks(o.markdown)} : {}),
@@ -394,16 +716,160 @@ export class WriteService {
       }
       if (newName) this.checkText(newName);
       if (summary) this.checkText(summary);
+      if (aviso_persona) this.checkText(aviso_persona);
       if (tags) this.checkText(tagsText(tags));
+      const isHtml = !page.markdown && typeof page.html === 'string' && page.html.trim().length > 0;
+      if (isHtml) {
+        const origHtml = page.html.replace(/\r\n/g, '\n');
+        const slots = operations.flatMap((o, i) => [
+          ...['markdown', 'replace'].filter(k => o[k] !== undefined).map(k => ({i, k, text: o[k]})),
+          ...(o.row ?? []).map((text, cell) => ({i, cell, text})),
+        ]);
+        const images = await this.checkImages(
+          slots.map(s => s.text),
+          origHtml,
+          attached_images,
+          {owner, chat: origin.chat, mensaje: origin.mensaje},
+          signal,
+        );
+        operations = operations.map(o => ({...o, ...(o.row ? {row: [...o.row]} : {})}));
+        slots.forEach((s, n) => {
+          if (s.k) operations[s.i][s.k] = images.texts[n];
+          else operations[s.i].row[s.cell] = images.texts[n];
+        });
+        let curHtml = origHtml;
+        const preview = [];
+        for (const op of operations) {
+          this.checkText(
+            String(op.markdown ?? '') + '\n' + String(op.replace ?? '') + '\n| ' + (op.row ?? []).join(' | ') + ' |',
+          );
+          const r = applyHtmlOp(curHtml, op);
+          this.checkActiveHtml(curHtml.split('\n'), r.html.split('\n'));
+          if (op.op === 'replace_text' && op.replace) this.checkText(r.despues);
+          curHtml = r.html;
+          preview.push({
+            operacion: op.op,
+            seccion: op.heading ?? null,
+            antes: r.antes,
+            despues: r.despues,
+            nuevo: addedText(op),
+          });
+        }
+        if (newName) preview.push({operacion: 'renombrar_pagina', seccion: null, antes: page.name, despues: newName});
+        if (chapterTarget) {
+          preview.push({
+            operacion: chapterTarget.create_new ? 'crear_y_mover_a_capitulo' : 'mover_a_capitulo',
+            seccion: null,
+            antes: page.chapter_id ? `capítulo ${page.chapter_id}` : 'sin capítulo',
+            despues: chapterTarget.chapter_name,
+          });
+        }
+        const tk = this.checkTicket(changelog?.ticket ?? ticket);
+        if (operations.length || chapterTarget || newName || changelog || ticket) {
+          changelog = {
+            ...changelog,
+            cambio:
+              changelog?.cambio ||
+              (summary?.trim().length >= 3 && shorten(summary.replace(/\s+/g, ' ').trim(), 300)) ||
+              describeChange(operations, newName, chapterTarget) ||
+              'Etiquetas actualizadas',
+            ticket: tk,
+          };
+        }
+        if (changelog && !changelog.deshacer)
+          changelog = {
+            ...changelog,
+            deshacer: `Restaurar la revisión ${page.revision_count} desde el historial de la página`,
+          };
+        const editedHtml = curHtml;
+        if (editedHtml === origHtml && !tags && !chapterTarget && !newName)
+          throw new AppError('NO_CHANGE', 'El cambio propuesto no modifica la página.');
+        let finalHtml = editedHtml;
+        if (changelog) {
+          this.checkText(Object.values(changelog).join(' '));
+          finalHtml = addHtmlChangelog(editedHtml, changelog, this.authorOf(owner, origin));
+          preview.push({
+            operacion: 'registro_de_cambios',
+            seccion: CHANGELOG,
+            despues: changelogLine(changelog, this.authorOf(owner, origin)),
+          });
+        }
+        const newTags = tags ? mergeTags(page.tags ?? [], tags) : undefined;
+        if (tags) preview.push({operacion: 'etiquetas', despues: newTags.map(t => `${t.name}: ${t.value}`).join(', ')});
+        const id = this.store({
+          owner,
+          ...origin,
+          pedido,
+          kind: 'update',
+          isHtml: true,
+          page_id,
+          ticket: tk,
+          book_id: page.book_id,
+          revision: page.revision_count,
+          origMarkdown: origHtml,
+          markdown: finalHtml,
+          uploads: images.uploads,
+          tags: newTags,
+          cambio: changelog?.cambio || 'Etiquetas actualizadas',
+          previo: {name: page.name, chapter_id: page.chapter_id, tags: tagList(page.tags)},
+          ...(newName ? {name: newName} : {}),
+          ...(chapterTarget && !chapterTarget.create_new ? {chapter_id: chapterTarget.chapter_id} : {}),
+          ...(chapterTarget?.create_new ? {create_chapter_name: chapterTarget.chapter_name} : {}),
+          summary: cut(summary || preview.map(v => v.operacion).join(', '), 170),
+          detalle: [...describeOps(preview), ...images.detail, ...personNote(aviso_persona)],
+        });
+        return {
+          aplicado: false,
+          estado: 'Propuesta pendiente de confirmación: todavía no se ha guardado nada.',
+          formato: 'html',
+          change_id: id,
+          pagina: {
+            id: page.id,
+            nombre: page.name,
+            url: `${this.config.public_url}/link/${page.id}`,
+            revision_actual: page.revision_count,
+          },
+          para_corregir: `Si la persona pide un ajuste antes de guardar, repite con corrige="${id}" y solo lo que cambia: el resto de esta propuesta se conserva.`,
+          resumen: ['Se conserva el formato HTML nativo del editor visual de BookStack (sin convertir a Markdown).'],
+          cambios: preview.map(({nuevo, ...v}) => v),
+          ...images.notice,
+          caduca_en_segundos: Math.round(this.config.proposal_ttl_ms / 1000),
+          modo_prueba: this.config.write_dry_run,
+          siguiente_paso:
+            'Enseña a la persona el «resumen» tal cual (con sus avisos) y los cambios, y pregunta si los aplicas. Solo si responde que sí, llama a apply_change con este change_id y confirmed=true.',
+        };
+      }
       const {md, converted} = await this.markdownOf(page, signal);
+      // Se revisan juntos todos los textos que añaden las operaciones y se devuelven a su sitio.
+      const slots = operations.flatMap((o, i) => [
+        ...['markdown', 'replace'].filter(k => o[k] !== undefined).map(k => ({i, k, text: o[k]})),
+        ...(o.row ?? []).map((text, cell) => ({i, cell, text})),
+      ]);
+      const images = await this.checkImages(
+        slots.map(s => s.text),
+        md,
+        attached_images,
+        {owner, chat: origin.chat, mensaje: origin.mensaje},
+        signal,
+      );
+      operations = operations.map(o => ({...o, ...(o.row ? {row: [...o.row]} : {})}));
+      slots.forEach((s, n) => {
+        if (s.k) operations[s.i][s.k] = images.texts[n];
+        else operations[s.i].row[s.cell] = images.texts[n];
+      });
       let lines = md.replace(/\r\n/g, '\n').split('\n');
       const preview = [];
+      const repeatedRows = [];
+      const inSubsection = [];
       for (const op of operations) {
         this.checkText(
           String(op.markdown ?? '') + '\n' + String(op.replace ?? '') + '\n| ' + (op.row ?? []).join(' | ') + ' |',
         );
         const r = applyOp(lines, op);
+        repeatedRows.push(...(r.repetidas ?? []));
+        if (r.dentro_de) inSubsection.push([op.heading, r.dentro_de]);
         this.checkCodeBlocks(lines, r.lines);
+        this.checkActiveHtml(lines, r.lines);
         // Con su contexto: la cabecera de la tabla, o la línea completa donde cae el texto sustituido.
         if (r.filas) this.checkText(r.filas.join('\n'));
         if (op.op === 'replace_text' && op.replace) this.checkText(r.despues);
@@ -430,7 +896,11 @@ export class WriteService {
       if (operations.length || chapterTarget || newName || changelog || ticket) {
         changelog = {
           ...changelog,
-          cambio: changelog?.cambio || describeChange(operations, newName, chapterTarget) || 'Etiquetas actualizadas',
+          cambio:
+            changelog?.cambio ||
+            (summary?.trim().length >= 3 && shorten(summary.replace(/\s+/g, ' ').trim(), 300)) ||
+            describeChange(operations, newName, chapterTarget) ||
+            'Etiquetas actualizadas',
           ticket: tk,
         };
       }
@@ -439,6 +909,7 @@ export class WriteService {
           ...changelog,
           deshacer: `Restaurar la revisión ${page.revision_count} desde el historial de la página`,
         };
+      const edited = lines.join('\n'); // sin la línea del registro, para juzgar solo lo que pidió la persona
       if (changelog) {
         this.checkText(Object.values(changelog).join(' '));
         lines = addChangelog(lines, changelog, this.authorOf(owner, origin));
@@ -451,11 +922,12 @@ export class WriteService {
       const newTags = tags ? mergeTags(page.tags ?? [], tags) : undefined;
       if (tags) preview.push({operacion: 'etiquetas', despues: newTags.map(t => `${t.name}: ${t.value}`).join(', ')});
       const markdown = lines.join('\n');
-      if (markdown === md && !tags && !chapterTarget && !newName)
+      // Se compara SIN la fila nueva del registro: si las operaciones no cambian el texto, no hay nada que guardar.
+      if (edited === md.replace(/\r\n/g, '\n') && !tags && !chapterTarget && !newName)
         throw new AppError('NO_CHANGE', 'El cambio propuesto no modifica la página.');
       const analysis = analyzeChange(
         md.replace(/\r\n/g, '\n'),
-        markdown,
+        edited,
         operations.filter(o => o.op === 'replace_text').map(o => o.find),
       );
       if (analysis.filas_borradas.length && !operations.some(o => o.quitar_filas === true)) {
@@ -464,15 +936,62 @@ export class WriteService {
           `La propuesta borraría ${analysis.filas_borradas.length} fila(s) que ya existen: ${analysis.filas_borradas.map(l => '«' + l.slice(0, 80) + '»').join(', ')}. No reescribas la tabla entera: para añadir usa add_table_row; para corregir una fila usa replace_text solo sobre esa fila. Solo si la persona pidió expresamente quitar esas filas, repite con quitar_filas=true en la operación.`,
         );
       }
-      if (analysis.destructivo) {
+      // Sustituir un tramo entero por otro (hasta) o eliminar explícitamente una sección (remove_section) se permiten con aviso.
+      const explicitRemove = operations.some(o => o.op === 'remove_section');
+      const swapped =
+        (operations.some(o => o.op === 'replace_section' && o.hasta) &&
+          analysis.lineas_anadidas >= Math.max(3, 0.1 * analysis.lineas_quitadas)) ||
+        explicitRemove;
+      if (swapped && analysis.secciones_eliminadas.length)
+        analysis.avisos.unshift(
+          explicitRemove
+            ? `Se elimina(n) explícitamente ${analysis.secciones_eliminadas.length} apartado(s): ${analysis.secciones_eliminadas.map(x => '«' + x + '»').join(', ')} (recuperable desde el historial de BookStack).`
+            : `Desaparecen ${analysis.secciones_eliminadas.length} apartado(s), sustituidos por el texto nuevo: ${analysis.secciones_eliminadas.map(x => '«' + x + '»').join(', ')}. Lo que digan y el texto nuevo no traiga, se pierde de la página (queda en su historial).`,
+        );
+      if (analysis.destructivo && !swapped) {
         throw new AppError(
           'DESTRUCTIVE',
-          `El cambio eliminaría ${analysis.secciones_eliminadas.length ? 'las secciones ' + analysis.secciones_eliminadas.map(x => '«' + x + '»').join(', ') : analysis.lineas_quitadas + ' de ' + analysis.de_un_total_de + ' líneas'} de la página. El asistente no borra páginas ni vacía secciones. Si la persona pide borrar o dice que el equipo ya no existe, explícale que eso lo hace el responsable del libro en BookStack (queda en la papelera y el historial) y ofrece solo añadir una nota «Retirado» con replace_text sobre la primera línea, sin quitar contenido. Si quería cambiar algo concreto, usa replace_text o add_table_row sobre ese fragmento.`,
+          `El cambio eliminaría ${analysis.secciones_eliminadas.length ? 'las secciones ' + analysis.secciones_eliminadas.map(x => '«' + x + '»').join(', ') : analysis.lineas_quitadas + ' de ' + analysis.de_un_total_de + ' líneas'} de la página. El asistente no borra páginas ni vacía secciones. Si la persona pide borrar o dice que el equipo ya no existe, explícale que eso lo hace el responsable del libro en BookStack (queda en la papelera y el historial) y ofrece solo añadir una nota «Retirado» con replace_text sobre la primera línea, sin quitar contenido. Si quería cambiar algo concreto, usa replace_text o add_table_row sobre ese fragmento. Si pidió sustituir un procedimiento por otro, usa replace_section con heading (primer apartado que cambia), hasta (el último) y el procedimiento nuevo completo, con sus títulos.`,
         );
+      }
+      for (const [title, sub] of inSubsection)
+        analysis.avisos.push(
+          `El texto queda al final de «${title}», dentro de su subapartado «${sub}». Si se refiere a toda la sección, repite con al_principio=true y quedará justo debajo del título.`,
+        );
+      for (const l of repeatedRows)
+        analysis.avisos.push(
+          `Aviso: la tabla ya tenía una fila que empieza igual, «${shorten(l, 200)}», y quedarían las dos. Si es el mismo elemento, no añadas otra: repite la propuesta con replace_text sobre esa fila.`,
+        );
+      const broken = brokenSteps(md, markdown);
+      if (broken.length) {
+        const detail = broken.slice(0, 5).join('; ');
+        const turn = `pasos|${owner}|${origin.chat}|${origin.mensaje}|${page_id}`;
+        if (origin.chat && countMisses(this.correctionHints, turn, true) === 1)
+          throw new AppError(
+            'STEPS_REPEATED',
+            `Tal como está, la página quedaría con pasos repetidos o desordenados: ${detail}. Suele pasar cuando el texto nuevo ya trae un paso que sigue estando más abajo. Corrígelo TÚ y repite la propuesta entera: con replace_section, alarga hasta para que cubra también el paso antiguo, o quita del texto nuevo el paso repetido. Si es a propósito, repite la propuesta igual.`,
+          );
+        analysis.avisos.push(`Quedan pasos repetidos o desordenados: ${detail}.`);
+      }
+      let lost = [];
+      if (before && !corrige) {
+        const v = before[1];
+        lost = [
+          ...lostSections(v.origMarkdown, v.markdown, markdown).map(x => `«${shorten(x, 80)}»`),
+          ...(v.name && !newName ? [`el título nuevo «${shorten(v.name, 80)}»`] : []),
+        ];
+        const turn = `${owner}|${origin.chat}|${origin.mensaje}|${page_id}`;
+        // Sin chat identificado no se sabe si es la misma conversación: solo se avisa en el resultado.
+        if (lost.length && origin.chat && countMisses(this.correctionHints, turn, true) === 1)
+          throw new AppError(
+            'PREVIOUS_CHANGES_LOST',
+            `Esta propuesta sustituye a la anterior (${before[0]}), que no se ha guardado, y se pierde lo que aquella cambiaba en: ${lost.join(', ')}. Si la persona solo pedía un ajuste, repite TÚ ahora con corrige="${before[0]}" y solo lo que cambia: lo demás se conserva. Si de verdad ya no quiere esos cambios, repite la propuesta igual.`,
+          );
       }
       const id = this.store({
         owner,
         ...origin,
+        pedido,
         kind: 'update',
         page_id,
         ticket: tk,
@@ -480,13 +999,22 @@ export class WriteService {
         revision: page.revision_count,
         origMarkdown: md,
         markdown,
+        uploads: images.uploads,
         tags: newTags,
+        cambio: changelog?.cambio || 'Etiquetas actualizadas',
+        previo: {name: page.name, chapter_id: page.chapter_id, tags: tagList(page.tags)},
         ...(newName ? {name: newName} : {}),
         ...(chapterTarget && !chapterTarget.create_new ? {chapter_id: chapterTarget.chapter_id} : {}),
         ...(chapterTarget?.create_new ? {create_chapter_name: chapterTarget.chapter_name} : {}),
         summary: cut(summary || preview.map(v => v.operacion).join(', '), 170),
-        detalle: describeOps(preview),
+        detalle: [
+          ...describeOps(preview),
+          ...images.detail,
+          ...analysis.avisos.filter(a => /^(Desaparecen|Quita \d+ captura|La numeración|Quedan pasos)/.test(a)),
+          ...personNote(aviso_persona),
+        ],
       });
+      const also = this.index?.pagesWith?.(analysis.ordenes_quitadas, page.id) ?? [];
       return {
         aplicado: false,
         estado: 'Propuesta pendiente de confirmación: todavía no se ha guardado nada.',
@@ -497,10 +1025,31 @@ export class WriteService {
           url: `${this.config.public_url}/link/${page.id}`,
           revision_actual: page.revision_count,
         },
+        ...(lost.length
+          ? {
+              ya_no_incluye: `Sustituye a una propuesta anterior sin guardar, y ya no incluye lo que aquella cambiaba en: ${lost.join(', ')}. Díselo a la persona.`,
+            }
+          : {}),
+        para_corregir: `Si la persona pide un ajuste antes de guardar, repite con corrige="${id}" y solo lo que cambia: el resto de esta propuesta se conserva.`,
         resumen: analysis.avisos.length
           ? analysis.avisos
           : ['Solo añade contenido; no quita ni cambia nada existente.'],
         cambios: preview.map(({nuevo, ...v}) => v),
+        ...(also.length
+          ? {
+              tambien_en: {
+                aviso:
+                  'Estas otras páginas siguen teniendo órdenes que esta propuesta quita. Díselo a la persona y pregúntale si también hay que cambiarlas.',
+                paginas: also.slice(0, 10).map(p => ({
+                  ...p,
+                  textos: p.textos.slice(0, 3).map(t => shorten(t, 120)),
+                  url: `${this.config.public_url}/link/${p.id}`,
+                })),
+                ...(also.length > 10 ? {y_mas: also.length - 10} : {}),
+              },
+            }
+          : {}),
+        ...images.notice,
         ...(converted
           ? {aviso: 'La página está escrita en el editor visual; al aplicar se guardará en Markdown.'}
           : {}),
@@ -570,7 +1119,7 @@ export class WriteService {
         (await this.api.get('chapters', {'filter[book_id]': book, count: 500}, {signal}))?.data?.filter(
           c => c.book_id === undefined || c.book_id === book,
         ) ?? [];
-      const dup = siblings.find(c => fold(c.name) === fold(cleanName));
+      const dup = siblings.find(c => fold(cleanChapter(c.name)) === fold(cleanName));
       const similar = similarNames(cleanName, siblings);
       if (dup) {
         throw new AppError(
@@ -661,7 +1210,7 @@ export class WriteService {
       : shelf?.create_shelf_name
         ? new Set()
         : new Set(books.filter(b => !shelved.has(b.id)).map(b => b.id));
-    const same = books.filter(b => fold(b.name) === fold(name));
+    const same = books.filter(b => fold(cleanBook(b.name)) === fold(cleanBook(name)));
     const dup = same.find(b => siblings.has(b.id));
     if (dup)
       throw new AppError(
@@ -780,10 +1329,12 @@ export class WriteService {
       chapter_name,
       create_chapter = false,
       name,
+      attached_images = 0,
       markdown,
       tags,
       summary,
       changelog,
+      aviso_persona,
     },
     signal,
     owner = null,
@@ -839,9 +1390,25 @@ export class WriteService {
         await this.allowed(book, signal);
       }
       this.checkCodeBlocks([], markdown.split('\n'));
+      this.checkActiveHtml([], markdown.split('\n'));
+      const images = await this.checkImages(
+        [markdown],
+        '',
+        attached_images,
+        {owner, chat: origin.chat, mensaje: origin.mensaje},
+        signal,
+      );
+      markdown = images.texts[0];
       const tk = this.checkTicket(changelog?.ticket);
       this.checkText(
-        [String(name), markdown, Object.values(changelog ?? {}).join(' '), summary ?? '', tagsText(tags)].join('\n'),
+        [
+          String(name),
+          aviso_persona ?? '',
+          markdown,
+          Object.values(changelog ?? {}).join(' '),
+          summary ?? '',
+          tagsText(tags),
+        ].join('\n'),
       );
       const own = stripChangelog(markdown.replace(/\r\n/g, '\n').split('\n'));
       markdown = addChangelog(
@@ -878,6 +1445,10 @@ export class WriteService {
           .catch(() => ({data: []}));
         for (const x of r.data ?? []) if (!similar.some(y => y.id === x.id)) similar.push({id: x.id, nombre: x.name});
       }
+      const outline = listHeadings(own.lines)
+        .filter(h => h.level <= 2 && h.text !== name)
+        .map(h => h.text)
+        .slice(0, 12);
       const id = this.store({
         owner,
         ...origin,
@@ -895,8 +1466,15 @@ export class WriteService {
         ...(chap?.create_new ? {create_chapter_name: chap.chapter_name} : {}),
         name,
         markdown,
+        uploads: images.uploads,
         tags: tags ? mergeTags([], tags) : [],
         summary: cut(summary || 'Página creada vía asistente', 170),
+        detalle: [
+          `Contenido: ${Array.from(markdown).length} caracteres${outline.length ? `, con los apartados ${outline.map(t => `«${shorten(t, 60)}»`).join(', ')}` : ''}`,
+          ...images.detail,
+          ...(similar.length ? [`Ya hay páginas parecidas: ${similar.map(x => `«${x.nombre}»`).join(', ')}`] : []),
+          ...personNote(aviso_persona),
+        ],
       });
       return {
         aplicado: false,
@@ -936,6 +1514,7 @@ export class WriteService {
                 'El «Registro de cambios» que venía en el texto se ha sustituido por el del servidor, con la fecha y el autor reales.',
             }
           : {}),
+        ...images.notice,
         contenido: previewText(markdown, 25000),
         caracteres: Array.from(markdown).length,
         caduca_en_segundos: Math.round(this.config.proposal_ttl_ms / 1000),
@@ -981,15 +1560,19 @@ export class WriteService {
    * Texto del formulario de confirmación: qué se va a guardar, dicho por el servidor (no por el modelo).
    * Comprueba antes que las propuestas existen y son de esta persona.
    */
-  async describeForConfirmation(change_id, owner, signal) {
+  async describeForConfirmation(change_id, owner, signal, messageId) {
     const ids = [
       ...new Set(
         String(change_id)
           .split(/[\s,;]+/)
           .filter(Boolean),
       ),
-    ].slice(0, MAX_CHANGES_PER_APPLY);
-    const proposals = ids.map(id => this.getLiveProposal(id, owner));
+    ];
+    if (ids.length > MAX_CHANGES_PER_APPLY)
+      throw new AppError('INVALID', `Como mucho ${MAX_CHANGES_PER_APPLY} cambios a la vez.`);
+    const proposals = ids.map(id =>
+      messageId ? this.confirmable(id, owner, messageId, false) : this.getLiveProposal(id, owner),
+    );
     // Nombres en vez de números: lo que la persona reconoce. Si la wiki no responde, se queda el número.
     const names = new Map();
     const nameOf = async (type, id) => {
@@ -1005,8 +1588,10 @@ export class WriteService {
         );
       return names.get(key);
     };
+    const deletes = proposals.filter(p => p.kind === 'delete_page');
+    const ordered = [...deletes, ...proposals.filter(p => p.kind !== 'delete_page')];
     const lines = [];
-    for (const p of proposals) {
+    for (const p of ordered) {
       const book = p.create_book_name ? `«${p.create_book_name}» (libro nuevo)` : await nameOf('books', p.book_id);
       const chapter = p.create_chapter_name
         ? `«${p.create_chapter_name}» (capítulo nuevo)`
@@ -1019,6 +1604,8 @@ export class WriteService {
       const where = [shelf, book, chapter].filter(Boolean).join(' › ');
       const what = {
         update: async () => `Modificar la página ${await nameOf('pages', p.page_id)}`,
+        delete_page: async () =>
+          `[BORRAR → PAPELERA] Página «${p.name}» (ID ${p.page_id}, ${p.lineas} líneas; recuperable desde la papelera) en ${where}`,
         create: async () => `Página nueva «${p.name}» en ${where}`,
         create_chapter: async () => `Capítulo nuevo «${p.name}» en el libro ${book}`,
         update_chapter: async () => `Modificar el capítulo ${await nameOf('chapters', p.chapter_id)}`,
@@ -1026,15 +1613,64 @@ export class WriteService {
           `Libro nuevo «${p.name}»${p.shelf_id ? ` en el estante ${await nameOf('shelves', p.shelf_id)}` : ''}`,
         create_shelf: async () => `Estante nuevo «${p.name}»`,
       }[p.kind];
+      // Resumen objetivo calculado por el servidor (no depende del extracto de 220 car. ni del texto del modelo).
+      const risk = (() => {
+        if (p.kind !== 'update' && p.kind !== 'create') return '';
+        const before = p.kind === 'update' ? String(p.origMarkdown ?? '') : '';
+        const after = String(p.markdown ?? '');
+        const hostOf = u => {
+          try {
+            return new URL(u).host.toLowerCase();
+          } catch {
+            return '';
+          }
+        };
+        const ownHosts = new Set([hostOf(this.config.public_url), hostOf(this.config.base_url)].filter(Boolean));
+        const domainsOf = s => {
+          const set = new Set();
+          for (const m of s.matchAll(/https?:\/\/([a-z0-9.-]+(?::\d+)?)/gi)) {
+            const h = m[1].toLowerCase();
+            if (h && !ownHosts.has(h)) set.add(h);
+          }
+          return set;
+        };
+        const prevDom = domainsOf(before);
+        const newDom = [...domainsOf(after)].filter(h => !prevDom.has(h)).slice(0, 5);
+        const fences = s => Math.floor((s.match(/^\s*(?:```|~~~)/gm) ?? []).length / 2);
+        const newCode = Math.max(0, fences(after) - fences(before));
+        // Añadido y quitado: lo que cambia entre el prefijo y el sufijo comunes (sin diff completo, coste lineal).
+        let pre = 0;
+        while (pre < before.length && pre < after.length && before[pre] === after[pre]) pre++;
+        let suf = 0;
+        while (
+          suf < before.length - pre &&
+          suf < after.length - pre &&
+          before[before.length - 1 - suf] === after[after.length - 1 - suf]
+        )
+          suf++;
+        const added = after.length - pre - suf;
+        const removed = before.length - pre - suf;
+        const parts = [
+          p.kind === 'create' ? `${after.length} car.` : `+${added} / −${removed} car.`,
+          ...(newCode > 0 ? [`${newCode} bloque(s) de código nuevo(s)`] : []),
+          ...(newDom.length ? [`dominios externos nuevos: ${newDom.join(', ')}`] : []),
+        ];
+        return `\n  – Resumen servidor: ${parts.join(' · ')}`;
+      })();
       // Solo hechos del servidor: el resumen del modelo podría contradecirlos (p. ej. un capítulo «nuevo» que ya existía).
       const detail = p.detalle?.length
         ? `\n${p.detalle.map(d => `  – ${d}`).join('\n')}`
         : p.kind === 'update'
           ? `\n  ${p.summary}`
           : '';
-      lines.push(`• ${await what()}${p.ticket ? ` [${p.ticket}]` : ''}${detail}`);
+      lines.push(`• ${await what()}${p.ticket ? ` [${p.ticket}]` : ''}${detail}${risk}`);
     }
-    return `¿Guardar en BookStack?\n${lines.join('\n')}`;
+    const header = deletes.length
+      ? proposals.length > 1
+        ? `ATENCIÓN: este lote incluye ${deletes.length} borrado(s) de página (van a la papelera de BookStack). ¿Confirmas todos los cambios?\n`
+        : 'ATENCIÓN: vas a enviar una página a la papelera de BookStack. ¿Confirmas el borrado?\n'
+      : '¿Guardar en BookStack?\n';
+    return `${header}${lines.join('\n')}`;
   }
 
   /** Otras propuestas vivas de la misma conversación: para confirmar con un solo «sí» un cambio que toca varias páginas. */
@@ -1044,14 +1680,22 @@ export class WriteService {
       .filter(([k, v]) => k !== exceptId && v.expires >= now && sameConversation(v, requester))
       .map(([k, v]) => ({
         change_id: k,
-        sobre: v.kind === 'update' ? `página ${v.page_id}` : `«${cut(v.name ?? '', 80)}»`,
+        sobre: v.kind === 'update' ? `página ${v.page_id}` : `«${shorten(v.name ?? '', 80)}»`,
       }));
   }
 
   /** La propuesta existe, es de esta persona y la persona ha contestado después de verla. */
   /** verified: la persona aceptó en un formulario del cliente (elicitation); no hace falta que conteste en otro mensaje. */
-  confirmable(change_id, owner, messageId, verified = false) {
+  /** chatId: el chat desde el que se aplica (undefined solo al describir el formulario, que no aplica nada). */
+  confirmable(change_id, owner, messageId, verified = false, chatId = undefined) {
     const p = this.getLiveProposal(change_id, owner);
+    // Sin formulario, el «sí» tiene que llegar en el mismo chat donde se enseñó la propuesta.
+    if (!verified && p.chat && chatId !== undefined && chatId !== p.chat) {
+      throw new AppError(
+        'NOT_CONFIRMED',
+        'Esa propuesta se preparó en otro chat: la persona solo puede confirmarla en el chat donde la vio. Prepárala de nuevo aquí y enséñasela.',
+      );
+    }
     // Si el cliente identifica cada mensaje (Open WebUI), se comprueba que la persona ha contestado después de la propuesta.
     if (!verified && p.mensaje && (!messageId || p.mensaje === messageId)) {
       throw new AppError(
@@ -1080,7 +1724,11 @@ export class WriteService {
       throw new AppError('INVALID', `Como mucho ${MAX_CHANGES_PER_APPLY} cambios a la vez.`);
     if (confirmed !== true)
       throw new AppError('NOT_CONFIRMED', 'Falta la confirmación explícita de la persona (confirmed=true).');
-    const proposals = ids.map(id => this.confirmable(id, owner, requester.mensaje, requester.verificada));
+    const proposals = ids.map(id =>
+      this.confirmable(id, owner, requester.mensaje, requester.verificada, requester.chat ?? ''),
+    );
+    if (proposals.some(p => p.kind === 'delete_page') && !this.config.allow_delete)
+      throw new AppError('DELETE_DISABLED', 'El borrado de páginas está desactivado en este servidor MCP.');
     // Se reservan todas y se toman todos sus bloqueos a la vez: mientras dura el lote, nadie aplica ni toca esas propuestas.
     for (const p of proposals) p.inFlight = true;
     const keys = [...new Set(proposals.flatMap(lockKeysOf))];
@@ -1111,9 +1759,62 @@ export class WriteService {
     }
   }
 
+  /** Propone enviar una página a la papelera de BookStack (solo si BOOKSTACK_ALLOW_DELETE=true). */
+  async proposeDeletePage({page_id, motivo, ticket, aviso_persona}, signal, owner = null, origin = {}) {
+    this.checkEnabled();
+    if (!this.config.allow_delete)
+      throw new AppError('DELETE_DISABLED', 'El borrado de páginas está desactivado en este servidor MCP.');
+    const t = this.checkTicket(ticket);
+    if (findSecret(`${motivo ?? ''} ${aviso_persona ?? ''}`))
+      throw new AppError('SECRET_DETECTED', 'El motivo o aviso parece contener un secreto.');
+    const page = await this.api.get(`pages/${page_id}`, {}, {signal});
+    await this.allowed(page.book_id, signal, {fresh: true});
+    const lineas = normalizeLineBreaks(page.markdown || '').split('\n').length;
+    const detail = [
+      ...(motivo ? [`Motivo: ${shorten(String(motivo).replace(/\s+/g, ' ').trim(), 250)}`] : []),
+      ...personNote(aviso_persona),
+    ];
+    const change_id = this.store({
+      kind: 'delete_page',
+      page_id: page.id,
+      book_id: page.book_id,
+      chapter_id: page.chapter_id || null,
+      name: page.name,
+      lineas,
+      motivo: motivo ? shorten(String(motivo).trim(), 300) : '',
+      revision: page.revision_count,
+      updated_at: page.updated_at,
+      ticket: t,
+      detalle: detail,
+      summary: `Enviar a la papelera «${page.name}»`,
+      owner,
+      chat: origin.chat ?? null,
+      mensaje: origin.mensaje ?? null,
+    });
+    return {
+      aplicado: false,
+      estado: 'Propuesta de borrado pendiente de confirmación: la página todavía NO se ha borrado.',
+      change_id,
+      pagina: {
+        id: page.id,
+        nombre: page.name,
+        book_id: page.book_id,
+        chapter_id: page.chapter_id || null,
+        lineas,
+        revision_actual: page.revision_count,
+      },
+      resumen: [
+        `Enviar a la papelera de BookStack la página «${page.name}» (${lineas} líneas; recuperable desde la papelera).`,
+        ...detail,
+      ],
+      siguiente_paso:
+        'Enseña esta propuesta de borrado en el chat y pregunta confirmación explícita. Llama a apply_change solo cuando la persona responda que sí en un mensaje posterior.',
+    };
+  }
+
   /** Falla con STALE si la página o el capítulo cambió desde la propuesta (sin escribir nada). */
   async checkFresh(p, signal) {
-    if (p.kind === 'update') {
+    if (p.kind === 'update' || p.kind === 'delete_page') {
       const current = await this.api.get(`pages/${p.page_id}`, {}, {signal});
       if (current.revision_count !== p.revision)
         throw new AppError(
@@ -1134,7 +1835,7 @@ export class WriteService {
     this.checkEnabled();
     if (confirmed !== true)
       throw new AppError('NOT_CONFIRMED', 'Falta la confirmación explícita de la persona (confirmed=true).');
-    const p = this.confirmable(change_id, owner, requester.mensaje, requester.verificada);
+    const p = this.confirmable(change_id, owner, requester.mensaje, requester.verificada, requester.chat ?? '');
     return this.applyProposal(change_id, p, signal, owner, requester, false);
   }
 
@@ -1171,19 +1872,35 @@ export class WriteService {
           ? this.saveShelf(p, record, signal)
           : p.kind === 'create_book'
             ? this.saveBook(p, record, signal)
-            : p.kind.endsWith('chapter')
-              ? this.saveChapter(p, record, signal)
-              : this.savePage(p, record, signal);
+            : p.kind === 'delete_page'
+              ? this.deletePage(p, record, signal)
+              : p.kind.endsWith('chapter')
+                ? this.saveChapter(p, record, signal)
+                : this.savePage(p, record, signal);
       const result = locked ? await save() : await this.runExclusive(lockKeysOf(p), save, signal);
       this.pending.delete(change_id);
       return result;
     } catch (e) {
       // Colocar un libro ya creado se puede repetir sin riesgo (añadirlo dos veces al estante no duplica nada).
       if (e?.code === 'STALE' || (e?.code === 'UNCERTAIN' && !p.placing)) this.pending.delete(change_id);
-      throw e;
+      // Falló una lectura entre dos escrituras: algo ya está creado y hay que decirlo.
+      if (['PARTIAL', 'UNCERTAIN'].includes(e?.code) || !this.createdBy(p).length) throw e;
+      throw new AppError(
+        'PARTIAL',
+        `${e?.message ?? 'Fallo interno.'} Sí se ha creado ${this.createdBy(p).join(', ')}; el resto no se ha guardado. Repite apply_change con el mismo change_id para terminarlo, sin crear nada dos veces.`,
+      );
     } finally {
       p.inFlight = false;
     }
+  }
+
+  /** Lo que ya ha creado esta propuesta (estante, libro, capítulo) antes de terminar. */
+  createdBy(p) {
+    return [
+      p.createdShelfName && `el estante «${p.createdShelfName}»`,
+      p.createdBookName && `el libro «${p.createdBookName}»`,
+      p.createdChapterName && `el capítulo «${p.createdChapterName}»`,
+    ].filter(Boolean);
   }
 
   /** Única salida hacia BookStack: si no se sabe si se guardó, lo dice y lo deja anotado. */
@@ -1191,11 +1908,7 @@ export class WriteService {
     try {
       return await this.api.send(metodo, path, body, {signal});
     } catch (e) {
-      const created = [
-        p.createdShelfName && `el estante «${p.createdShelfName}»`,
-        p.createdBookName && `el libro «${p.createdBookName}»`,
-        p.createdChapterName && `el capítulo «${p.createdChapterName}»`,
-      ].filter(Boolean);
+      const created = this.createdBy(p);
       const placeNote = p.placing
         ? ` Falta colocar el libro en el estante ${p.shelf_id}: repite apply_change con el mismo change_id para intentarlo de nuevo, sin crear otro libro.`
         : '';
@@ -1212,10 +1925,30 @@ export class WriteService {
     }
   }
 
+  /** Sube las capturas de una propuesta ya aceptada. La que falle queda como «Captura pendiente»: el texto se guarda igual. */
+  async uploadImages(p, page_id, record, signal) {
+    p.uploaded ??= new Map();
+    for (const x of p.uploads) {
+      if (p.uploaded.has(x.n)) continue; // ya se subió en un intento anterior
+      try {
+        const img = await this.api.uploadImage({page_id, name: cut(x.alt, 170), data: x.data, type: x.type}, {signal});
+        if (!/^https?:\/\/[^\s()<>"]+$/.test(img?.url ?? '')) throw new AppError('BAD_RESPONSE', 'Sin url.');
+        p.uploaded.set(x.n, img.url);
+        record({kind: 'upload_image', page_id, image_id: img.id, bytes: x.data.length, sha256: x.hash});
+      } catch (e) {
+        p.uploadError = e.code;
+        record({kind: 'upload_image', page_id, resultado: 'error', error: e.code});
+      }
+    }
+  }
+
   /** Capítulo del libro con exactamente ese nombre, si existe. */
   async findChapterByName(book_id, name, signal) {
     const list = (await this.api.get('chapters', {'filter[book_id]': book_id, count: 500}, {signal}))?.data ?? [];
-    return list.find(c => (c.book_id === undefined || c.book_id === book_id) && fold(c.name) === fold(name));
+    return list.find(
+      c =>
+        (c.book_id === undefined || c.book_id === book_id) && fold(cleanChapter(c.name)) === fold(cleanChapter(name)),
+    );
   }
 
   /** Páginas visibles con exactamente ese nombre, en cualquier libro. */
@@ -1366,6 +2099,29 @@ export class WriteService {
     };
   }
 
+  async deletePage(p, record, signal) {
+    if (!this.config.allow_delete)
+      throw new AppError('DELETE_DISABLED', 'El borrado de páginas está desactivado en este servidor MCP.');
+    await this.checkFresh(p, signal);
+    await this.sendWrite(p, record, 'DELETE', `pages/${p.page_id}`, null, signal);
+    this.index?.removePage(p.page_id);
+    this.structure.invalidate();
+    this.undo.delete(p.page_id);
+    record({
+      event: 'bookstack_delete',
+      kind: 'delete_page',
+      page_id: p.page_id,
+      book_id: p.book_id,
+      ...(p.motivo ? {motivo: p.motivo} : {}),
+    });
+    return {
+      aplicado: true,
+      borrada: true,
+      pagina: {id: p.page_id, nombre: p.name},
+      mensaje: `Página «${p.name}» enviada a la papelera de BookStack (se puede restaurar desde Ajustes → Papelera).`,
+    };
+  }
+
   async saveShelf(p, record, signal) {
     this.structure.invalidate();
     const dup = (await this.structure.load(signal)).shelves.find(x => fold(x.name) === fold(p.name));
@@ -1423,15 +2179,19 @@ export class WriteService {
     if (p.chapter_id && !p.createdChapterName)
       await this.allowed((await this.api.get(`chapters/${p.chapter_id}`, {}, {signal})).book_id, signal, {fresh: true}); // pudo moverse de libro
     if (p.create_chapter_name) await this.createChapterForPage(p, record, book_id, signal);
-    const parent = p.chapter_id ? {chapter_id: p.chapter_id} : isNew ? {book_id} : {};
+    const parent = p.chapter_id ? {chapter_id: p.chapter_id} : isNew || p.sin_capitulo ? {book_id} : {};
+    // Una captura se sube asociada a su página: si la página es nueva, primero se crea y después se completa.
+    const uploads = p.uploads ?? [];
+    if (!isNew && uploads.length) await this.uploadImages(p, p.page_id, record, signal);
+    const text = uploads.length ? placeUploads(p) : p.markdown;
     const body = {
       changelog: revisionNote(p.ticket ? `${p.ticket}: ${p.summary}` : p.summary),
       ...parent,
       ...(p.name ? {name: p.name} : {}),
-      ...(isNew || p.markdown !== p.origMarkdown ? {markdown: p.markdown} : {}),
+      ...(isNew || p.markdown !== p.origMarkdown ? (p.isHtml ? {html: text} : {markdown: text}) : {}),
       ...(p.tags ? {tags: p.tags} : {}),
     };
-    const page = await this.sendWrite(
+    let page = await this.sendWrite(
       p,
       record,
       isNew ? 'POST' : 'PUT',
@@ -1439,10 +2199,31 @@ export class WriteService {
       body,
       signal,
     );
+    let unplaced = false;
+    if (isNew && uploads.length) {
+      await this.uploadImages(p, page.id, record, signal);
+      // La página ya existe: si este segundo paso falla se dice, pero no se da el alta por fallida (se repetiría).
+      if (p.uploaded?.size)
+        page = await this.api
+          .send('PUT', `pages/${page.id}`, {markdown: placeUploads(p), changelog: 'Capturas'}, {signal})
+          .catch(() => ((unplaced = true), page));
+    }
     this.index?.upsertPage(page);
     // BookStack no ofrece «guardar solo si no ha cambiado»: si otra edición entró entre la comprobación y el guardado,
     // la revisión salta más de una. No se puede impedir, pero se detecta y se avisa.
     const overlap = !isNew && page.revision_count > p.revision + 1;
+    this.undo.delete(page.id);
+    if (p.previo && !overlap) {
+      this.undo.set(page.id, {
+        ...p.previo,
+        owner: p.owner ?? null,
+        isHtml: Boolean(p.isHtml),
+        markdown: p.origMarkdown,
+        cambio: p.cambio,
+        revision: page.revision_count,
+      });
+      if (this.undo.size > 100) this.undo.delete(this.undo.keys().next().value);
+    }
     record({
       kind: p.kind,
       page_id: page.id,
@@ -1457,6 +2238,7 @@ export class WriteService {
             aviso: `Alguien editó la página justo mientras se guardaba (revisión ${p.revision} → ${page.revision_count}). Dile a la persona que revise el historial de la página por si su edición se ha perdido.`,
           }
         : {}),
+      ...uploadResult(p, unplaced),
       pagina: {
         id: page.id,
         nombre: page.name,

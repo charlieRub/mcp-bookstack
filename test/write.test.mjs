@@ -284,15 +284,25 @@ test('Texto suelto en una sección con tabla: pide usar add_table_row (salvo for
   );
 });
 
-test('El registro de cambios solo se escribe con changelog (autor y fecha los pone el sistema)', async () => {
+test('El registro de cambios: la fecha y el autor los pone el servidor, aunque el modelo mande la fila', async () => {
   const w = new WriteService(fakeApi(), cfg());
+  const fila = {
+    op: 'add_table_row',
+    heading: 'Registro de cambios',
+    row: ['2020-01-01', 'Inventado', 'CHG9', 'Nota nueva', 'Quitarla'],
+  };
+  const nota = {op: 'append_to_section', heading: 'VLANs', markdown: '- VLAN 50: Pruebas'};
+  const p = await w.proposeUpdate({page_id: 5, operations: [nota, fila]});
+  const reg = p.cambios.find(c => c.operacion === 'registro_de_cambios').despues;
+  assert.match(reg, /Técnico, ticket CHG9: Nota nueva\. Cómo deshacerlo: Quitarla/);
+  assert.doesNotMatch(reg, /2020|Inventado/);
+  // Lo que venga en changelog manda sobre la fila.
+  const q = await w.proposeUpdate({page_id: 5, operations: [nota, fila], changelog: {cambio: 'Otra cosa'}});
+  assert.match(q.cambios.find(c => c.operacion === 'registro_de_cambios').despues, /CHG9: Otra cosa/);
   await assert.rejects(
     w.proposeUpdate({
-      changelog: {cambio: 'Cambio de prueba', ticket: 'CHG1'},
       page_id: 5,
-      operations: [
-        {op: 'add_table_row', heading: 'Registro de cambios', row: ['2026-01-01', 'Inventado', 'X', 'Y', 'Z']},
-      ],
+      operations: [{op: 'append_to_section', heading: 'Registro de cambios', markdown: 'x', formato_libre: true}],
     }),
     {code: 'USE_CHANGELOG'},
   );
@@ -998,6 +1008,11 @@ test('Secretos: ningún formato habitual esquiva el detector y los textos legít
     `${V}`,
     `- admin, P@ssw0rd2026`,
     `Usa «Verano2026!» para entrar`,
+    `contraseña verano2026`,
+    `clave del wifi invitados: cocacola`,
+    `root / toor1234`,
+    `el pin de la alarma es 4821`,
+    `community SNMP: publica2026`,
   ];
   const legitimos = [
     '| ana | Ana.Lopez1@example.com |',
@@ -1267,6 +1282,32 @@ test('Cambiar la primera celda de una fila es una modificación, no un borrado',
   );
 });
 
+test('Un replace_text con solo un trozo de la fila (p. ej. dos primeras celdas) también es modificación, no borrado', async () => {
+  const md =
+    '# Inventario\n\n## Máquinas\n\n| Nombre | IP | Rol |\n|---|---|---|\n| ntp-old-01 | 10.0.0.11 | Primario |\n| ntp-old-02 | 10.0.0.12 | Secundario |\n';
+  const w = new WriteService(fakeApi({md}), cfg());
+  const p = await w.proposeUpdate({
+    page_id: 5,
+    operations: [{op: 'replace_text', find: '| ntp-old-01 | 10.0.0.11 |', replace: '| ntp-new-01 | 10.0.0.91 |'}],
+  });
+  assert.match(p.resumen.join(' '), /modifica una fila que ya existía/);
+  const p2 = new WriteService(fakeApi({md}), cfg());
+  const p2r = await p2.proposeUpdate({
+    page_id: 5,
+    operations: [{op: 'replace_text', find: 'ntp-old-01 | 10.0.0.11', replace: 'ntp-new-02 | 10.0.0.92'}],
+  });
+  assert.match(p2r.resumen.join(' '), /modifica una fila que ya existía/);
+});
+
+test('replace_text que no cambia nada se rechaza con NO_CHANGE (sin fila falsa en el registro)', async () => {
+  const md = '# Inventario\n\nTexto uno.\n\n## Notas\n\n- Nota.\n';
+  const w = new WriteService(fakeApi({md}), cfg());
+  await assert.rejects(
+    w.proposeUpdate({page_id: 5, operations: [{op: 'replace_text', find: 'Texto uno.', replace: 'Texto uno.'}]}),
+    {code: 'NO_CHANGE'},
+  );
+});
+
 test('Si alguien edita la página justo mientras se guarda, se detecta y se avisa', async () => {
   const api = fakeApi();
   const audit = [];
@@ -1369,4 +1410,395 @@ test('Formulario de una modificación: dice en palabras qué cambia, no el nombr
   const text = await w.describeForConfirmation(r.change_id, null);
   assert.match(text, /Añade en la sección «Reglas»: «.*revisar en enero/);
   assert.doesNotMatch(text, /append_to_section|registro_de_cambios/);
+});
+
+test('Capturas: las que no existen en BookStack quedan marcadas como pendientes; las reales no se tocan', async () => {
+  const real = '/uploads/images/gallery/2026-12/real.png';
+  const api = fakeApi({md: MD.replace('- VLAN 40: Gestión', '- VLAN 40: Gestión\n\n![vieja](../antigua.png)')});
+  const get = api.get;
+  const asked = [];
+  let galleryDown = false;
+  api.get = async (path, q) => {
+    if (path !== 'image-gallery') return get(path, q);
+    if (galleryDown) throw new Error('caída');
+    asked.push(q['filter[path]']);
+    return {data: q['filter[path]'] === real ? [{id: 1}] : []};
+  };
+  const w = new WriteService(api, cfg());
+  const md = [
+    '![Red de la VM](../images/red.png)',
+    `![ok](https://wiki.test/uploads/images/gallery/2026-12/scaled-1680-/real.png "t")`,
+    '![inventada](https://wiki.test/uploads/images/gallery/2026-12/no.png)',
+    '![fuera](https://otro.test/a.png)',
+    '<img src="captura" alt="Resumen">',
+    'Se escribe `![x](y.png)` así.',
+    '```',
+    '![codigo](z.png)',
+    '```',
+  ].join('\n\n');
+  const p = await w.proposeNewPage({book_id: 7, name: 'Guía con capturas', markdown: md, attached_images: 3});
+  // Más huecos que capturas adjuntas: se rechaza, también si el modelo escribe la marca a mano.
+  for (const markdown of [md, '*(Captura pendiente: a)*'])
+    await assert.rejects(w.proposeNewPage({book_id: 7, name: 'Guía de más', markdown}), {code: 'TOO_MANY_IMAGES'});
+  assert.deepEqual(p.capturas_pendientes, ['Red de la VM', 'inventada', 'Resumen']);
+  assert.match(p.aviso_capturas, /no se pueden subir desde aquí/);
+  assert.match(p.contenido, /\*\(Captura pendiente: Red de la VM\)\*/);
+  assert.doesNotMatch(p.contenido, /red\.png|no\.png/);
+  for (const kept of ['scaled-1680-/real.png "t")', 'otro.test/a.png', '`![x](y.png)`', '![codigo](z.png)'])
+    assert.ok(p.contenido.includes(kept), kept);
+  assert.deepEqual([...new Set(asked)], [real, '/uploads/images/gallery/2026-12/no.png']);
+
+  // En una actualización: la imagen que ya estaba se conserva; la nueva se marca, también en una fila de tabla.
+  const u = await w.proposeUpdate({
+    page_id: 5,
+    attached_images: 2,
+    operations: [
+      {op: 'replace_text', find: '![vieja](../antigua.png)', replace: '![vieja](../antigua.png) ![a|b](Gestión)'},
+      {op: 'add_table_row', heading: 'Reglas', row: ['200', 'a', 'b', '22', '![fila](f.png)']},
+    ],
+  });
+  assert.deepEqual(u.capturas_pendientes, ['ab', 'fila']);
+  await w.apply({change_id: u.change_id, confirmed: true});
+  const saved = api.sent.at(-1).body.markdown;
+  assert.ok(saved.includes('![vieja](../antigua.png) *(Captura pendiente: ab)*'));
+  assert.ok(saved.includes('| *(Captura pendiente: fila)* |'));
+
+  // Si la galería no responde no se sabe si existe: no se cambia nada.
+  galleryDown = true;
+  const q = await w.proposeNewPage({book_id: 7, name: 'Otra guía', markdown: `![r](${real})`});
+  assert.equal(q.capturas_pendientes, undefined);
+});
+
+test('Añadir una fila cuya primera celda ya existe: se permite, pero la propuesta avisa', async () => {
+  const w = new WriteService(fakeApi(), cfg());
+  const propose = (op, row) =>
+    w.proposeUpdate({
+      page_id: 5,
+      operations: [
+        op === 'fila'
+          ? {op: 'add_table_row', heading: 'Reglas', row}
+          : {op: 'append_to_section', heading: 'Reglas', markdown: `| ${row.join(' | ')} |`},
+      ],
+    });
+  for (const op of ['fila', 'texto']) {
+    const p = await propose(op, ['100', 'a', 'b', '22', 'x']);
+    assert.ok(p.change_id);
+    assert.match(p.resumen.join(), /ya tenía una fila que empieza igual, «\| 100 \|.*Proxy/);
+    assert.doesNotMatch((await propose(op, ['200', 'a', 'b', '22', 'x'])).resumen.join(), /empieza igual/);
+  }
+  // La cabecera no cuenta como fila.
+  assert.doesNotMatch((await propose('fila', ['Nº', 'a', 'b', '22', 'x'])).resumen.join(), /empieza igual/);
+});
+
+test('Añadir a una sección con subapartados: avisa de dónde cae y al_principio lo pone bajo el título', async () => {
+  const md =
+    '# Equipos\n\n## SW-24\n\n- IP: 10.0.0.1\n\n### VLAN\n\n| VLAN | Uso |\n|---|---|\n| 20 | Voz |\n\n### Reinicio\n\nshutdown\n\n## SW-25\n\nOtro\n';
+  const w = new WriteService(fakeApi({md}), cfg());
+  const propose = extra =>
+    w.proposeUpdate({
+      page_id: 5,
+      operations: [{op: 'append_to_section', heading: 'SW-24', markdown: '**Retirado.**', ...extra}],
+    });
+  const end = await propose({formato_libre: true});
+  assert.match(end.resumen.join(), /dentro de su subapartado «Reinicio».*al_principio=true/);
+  const top = await propose({al_principio: true});
+  assert.doesNotMatch(top.resumen.join(), /subapartado/);
+  assert.match(top.cambios[0].despues, /^## SW-24\n\n\*\*Retirado\.\*\*\n\n- IP: 10\.0\.0\.1/);
+  assert.doesNotMatch(top.cambios[0].despues, /SW-25/);
+  await assert.rejects(propose({}), {code: 'USE_TABLE_ROW'});
+});
+
+test('Contenido activo: no se guarda código que se ejecute en el navegador, salvo como ejemplo', async () => {
+  const w = new WriteService(fakeApi(), cfg());
+  const proponer = markdown =>
+    w.proposeUpdate({page_id: 5, operations: [{op: 'append', markdown}], changelog: {cambio: 'Prueba'}}, undefined);
+  for (const malo of [
+    '<script>alert(1)</script>',
+    '<SCRIPT src=x>',
+    '<svg/onload=alert(1)>',
+    '<a href="#" onclick = "x()">a</a>',
+    '[a](javascript:alert(1))',
+    '[a](java&#115;cript:alert(1))',
+    '[a](javascript&colon;alert(1))',
+    '[a]( <vbscript:x>)',
+    '<a href=" JavaScript:x">a</a>',
+    '[a](data:text/html;base64,PHM+)',
+    '[a]: javascript:alert(1)',
+  ])
+    await assert.rejects(proponer(malo), {code: 'ACTIVE_CONTENT'}, malo);
+  for (const bueno of [
+    '```html\n<script src="app.js"></script>\n```',
+    'Quita la etiqueta `<script>` de la plantilla.',
+    'Parámetro --online=1 y condición a < b, con conexion = "x".',
+    'Nginx: `location /javascript:` no existe. Usa JavaScript: es más fácil.',
+    '<details><summary>Ver</summary>\n\nTexto\n\n</details>',
+    'Servidor <nombre-del-servidor> con option=1',
+  ])
+    assert.equal((await proponer(bueno)).aplicado, false, bueno);
+  await assert.rejects(w.proposeNewPage({book_id: 7, name: 'Página rara', markdown: '<script>x</script>'}), {
+    code: 'ACTIVE_CONTENT',
+  });
+  // Una página que ya lo tenía se puede seguir editando.
+  const v = new WriteService(fakeApi({md: MD + '\n<script>viejo</script>\n'}), cfg());
+  const p = await v.proposeUpdate(
+    {page_id: 5, operations: [{op: 'append', markdown: 'Nota'}], changelog: {cambio: 'Nota'}},
+    undefined,
+  );
+  assert.equal(p.aplicado, false);
+  const t = performance.now();
+  await proponer('<a'.repeat(1500) + ' '.repeat(1500) + '](' + ' '.repeat(1000)).catch(() => {});
+  assert.ok(performance.now() - t < 200, 'sin bloqueos con texto hostil');
+});
+
+const PASOS = `# Certificado
+
+## Antes de empezar
+
+Avisa al equipo.
+
+## Paso 1. Clave
+
+\`\`\`
+openssl genrsa -out web.key 2048
+\`\`\`
+
+## Paso 2. Portal
+
+![Portal](http://w/uploads/images/gallery/portal.png)
+
+## Paso 3. Aplicar
+
+\`\`\`
+service nginx restart
+\`\`\`
+
+## Marcha atrás
+
+Vuelve a la carpeta anterior.
+
+## Registro de cambios
+
+| Fecha | Autor | Ticket | Cambio | Cómo deshacerlo |
+|---|---|---|---|---|
+| 2026-10-01 | Ana | - | Alta | - |
+`;
+
+test('Procedimiento obsoleto por otro más corto: se cambia de una vez, conserva lo demás y dice qué se pierde', async () => {
+  const api = fakeApi({md: PASOS});
+  const index = {
+    upsertPage() {},
+    pagesWith: (textos, id) => {
+      assert.equal(id, 5);
+      assert.deepEqual(textos, ['openssl genrsa -out web.key 2048', 'service nginx restart']);
+      return [{id: 8, nombre: 'Otra', libro: 'Web', textos: ['service nginx restart']}];
+    },
+  };
+  const w = new WriteService(api, cfg(), () => {}, {index: null});
+  w.index = index;
+  const nuevo =
+    '## Paso 1. Pedirlo\n\n```\nstep ca certificate web web.crt web.key\n```\n\n## Paso 2. Aplicar\n\n```\nsystemctl reload nginx\n```';
+  const cambio = {
+    page_id: 5,
+    operations: [{op: 'replace_section', heading: 'Paso 1. Clave', hasta: 'Paso 3. Aplicar', markdown: nuevo}],
+  };
+  const p = await w.proposeUpdate(cambio);
+  assert.match(p.resumen.join(' '), /Desaparecen 1 apartado.*Paso 3/);
+  assert.match(p.resumen.join(' '), /Quita 1 captura.*«Portal»/);
+  assert.equal(p.tambien_en.paginas[0].url, 'https://wiki.test/link/8');
+  const form = await w.describeForConfirmation(p.change_id, null).catch(() => '');
+  assert.match(form, /Desaparecen 1 apartado/, 'la persona lo ve en el formulario');
+  await w.applyChanges({change_id: p.change_id, confirmed: true});
+  const md = api.page.markdown;
+  assert.ok(md.includes('Avisa al equipo.') && md.includes('## Marcha atrás') && md.includes('2026-10-01'));
+  assert.ok(md.includes('step ca certificate') && !md.includes('genrsa') && !md.includes('Paso 3'));
+  assert.equal(md.match(/^## Paso/gm).length, 2);
+});
+
+test('Sustituir un tramo no sirve para vaciarlo, ni para pisar el registro, ni con los apartados al revés', async () => {
+  const w = () => new WriteService(fakeApi({md: PASOS}), cfg());
+  const op = (heading, hasta, markdown) =>
+    w().proposeUpdate({page_id: 5, operations: [{op: 'replace_section', heading, hasta, markdown}]});
+  await assert.rejects(op('Antes de empezar', 'Marcha atrás', 'Retirado.'), {code: 'DESTRUCTIVE'});
+  await assert.rejects(op('Marcha atrás', 'Registro de cambios', 'a\n\nb\n\nc'), {code: 'USE_CHANGELOG'});
+  await assert.rejects(op('Paso 3. Aplicar', 'Paso 1. Clave', 'a\n\nb\n\nc'), {code: 'INVALID'});
+  await assert.rejects(op('Paso 1. Clave', 'Paso 9', 'a'), {code: 'SECTION_NOT_FOUND'});
+});
+
+test('Formulario: enseña el aviso del asistente, el salto en los pasos y, en una página nueva, sus apartados', async () => {
+  const api = fakeApi({md: PASOS});
+  const w = new WriteService(api, cfg());
+  const p = await w.proposeUpdate({
+    page_id: 5,
+    operations: [
+      {
+        op: 'replace_section',
+        heading: 'Paso 1. Clave',
+        hasta: 'Paso 2. Portal',
+        markdown: '## Paso 1. Pedirlo\n\nPídelo.\n\nGuárdalo.\n\nRevísalo.',
+      },
+    ],
+    summary: 'El certificado se pide por línea de comandos',
+    aviso_persona: 'El nuevo usa restart y la página dice\nque siempre reload.',
+  });
+  assert.match(p.resumen.join(' '), /«Paso 1» y después «Paso 3»/);
+  let form = await w.describeForConfirmation(p.change_id, null);
+  assert.match(form, /numeración/);
+  assert.match(form, /Aviso del asistente: El nuevo usa restart y la página dice que siempre reload\./);
+  assert.match(p.cambios.find(c => c.operacion === 'registro_de_cambios').despues, /se pide por línea de comandos/);
+  const n = await w.proposeNewPage({
+    book_id: 7,
+    name: 'Copias de móviles',
+    markdown: '## Requisitos\n\nx\n\n## Pasos\n\ny',
+    aviso_persona: 'Va aquí porque es el único libro de redes.',
+  });
+  form = await w.describeForConfirmation(n.change_id, null);
+  assert.match(form, /apartados «Requisitos», «Pasos»/);
+  assert.match(form, /único libro de redes/);
+  await assert.rejects(
+    w.proposeNewPage({book_id: 7, name: 'Otra cosa', markdown: 'x', aviso_persona: 'password: Sup3rS3creta!2026'}),
+    {code: 'SECRET_DETECTED'},
+  );
+});
+
+test('Deshacer: vuelve al texto, título, etiquetas y sitio anteriores; solo la misma persona y si nadie tocó la página', async () => {
+  const api = fakeApi();
+  api.page.chapter_id = null;
+  const w = new WriteService(api, cfg());
+  const yo = 'ana@x.es';
+  await assert.rejects(w.proposeUndo({page_id: 5}, undefined, yo), {code: 'NOTHING_TO_UNDO'});
+  const cambio = () =>
+    w.proposeUpdate(
+      {
+        page_id: 5,
+        operations: [{op: 'replace_text', find: 'VLAN 40: Gestión', replace: 'VLAN 41: Gestión'}],
+        tags: {estado: 'nuevo'},
+        changelog: {cambio: 'VLAN 40 a 41'},
+      },
+      undefined,
+      yo,
+    );
+  await w.applyChanges({change_id: (await cambio()).change_id, confirmed: true}, undefined, yo);
+  assert.match(api.page.markdown, /VLAN 41/);
+  await assert.rejects(w.proposeUndo({page_id: 5}, undefined, 'otra@x.es'), {code: 'NOTHING_TO_UNDO'});
+  const d = await w.proposeUndo({page_id: 5}, undefined, yo);
+  assert.equal(d.aplicado, false, 'también se confirma');
+  assert.match(await w.describeForConfirmation(d.change_id, yo), /Se deshace: «VLAN 40 a 41»/);
+  await w.applyChanges({change_id: d.change_id, confirmed: true}, undefined, yo);
+  assert.match(api.page.markdown, /VLAN 40: Gestión/);
+  assert.doesNotMatch(api.page.markdown, /VLAN 41/);
+  assert.match(api.page.markdown, /Deshecho el cambio anterior: VLAN 40 a 41/);
+  assert.deepEqual(api.sent.at(-1).body.tags, [{name: 'revisión', value: '2026-10-01'}]);
+  // Otra edición posterior: no se pisa.
+  await w.applyChanges({change_id: (await cambio()).change_id, confirmed: true}, undefined, yo);
+  api.page.revision_count++;
+  await assert.rejects(w.proposeUndo({page_id: 5}, undefined, yo), {code: 'STALE'});
+});
+
+test('Corregir una propuesta conserva lo anterior; si se iba a perder, se dice una vez', async () => {
+  const api = fakeApi({md: PASOS});
+  const w = new WriteService(api, cfg());
+  const yo = 'ana@x.es';
+  const en = mensaje => ({chat: 'c1', mensaje});
+  const op = (heading, markdown) => ({op: 'replace_section', heading, markdown});
+  const p1 = await w.proposeUpdate(
+    {
+      page_id: 5,
+      operations: [op('Paso 1. Clave', 'Clave ECDSA.'), op('Paso 2. Portal', 'Pedir con step.')],
+      tags: {ca: 'nueva'},
+      changelog: {ticket: 'CHG1'},
+    },
+    undefined,
+    yo,
+    en('m1'),
+  );
+  const ajuste = {page_id: 5, operations: [op('Paso 2. Portal', 'Pedir con step. Dura 90 días.')]};
+  await assert.rejects(
+    w.proposeUpdate(ajuste, undefined, yo, en('m2')),
+    e =>
+      e.code === 'PREVIOUS_CHANGES_LOST' &&
+      /«Paso 1\. Clave»/.test(e.message) &&
+      !/Paso 2/.test(e.message) &&
+      e.message.includes(p1.change_id),
+  );
+  const p2 = await w.proposeUpdate({...ajuste, corrige: p1.change_id}, undefined, yo, en('m2'));
+  await w.applyChanges({change_id: p2.change_id, confirmed: true}, undefined, yo, en('m3'));
+  assert.match(api.page.markdown, /Clave ECDSA\./);
+  assert.match(api.page.markdown, /Dura 90 días\./);
+  assert.match(api.page.markdown, /CHG1/);
+  assert.ok(api.sent.at(-1).body.tags.some(t => t.name === 'ca'));
+  assert.equal(api.page.markdown.match(/CHG1/g).length, 1, 'una sola fila en el registro');
+  await assert.rejects(w.proposeUpdate({...ajuste, corrige: p1.change_id}, undefined, yo, en('m4')), {code: 'INVALID'});
+});
+
+test('Corregir una propuesta: si la persona de verdad quiere solo una parte, se respeta', async () => {
+  const w = new WriteService(fakeApi({md: PASOS}), cfg());
+  const yo = 'ana@x.es';
+  const o = {chat: 'c1', mensaje: 'm2'};
+  const op = (heading, markdown) => ({op: 'replace_section', heading, markdown});
+  await w.proposeUpdate(
+    {page_id: 5, operations: [op('Paso 1. Clave', 'A.'), op('Paso 2. Portal', 'B.')]},
+    undefined,
+    yo,
+    {chat: 'c1', mensaje: 'm1'},
+  );
+  const solo = {page_id: 5, operations: [op('Paso 1. Clave', 'A.')]};
+  await assert.rejects(w.proposeUpdate(solo, undefined, yo, o), {code: 'PREVIOUS_CHANGES_LOST'});
+  assert.match((await w.proposeUpdate(solo, undefined, yo, o)).ya_no_incluye, /«Paso 2\. Portal»/);
+  // Otra persona u otro chat no tienen nada que perder.
+  assert.equal((await w.proposeUpdate(solo, undefined, 'luis@x.es', o)).aplicado, false);
+});
+
+test('Pasos repetidos o desordenados: se señala una vez y, si se insiste, queda avisado para la persona', async () => {
+  const w = new WriteService(
+    fakeApi({md: '## Paso 1. Clave\n\nA.\n\n## Paso 2. Pedir\n\nB.\n\n## Paso 3. Comprobar\n\nC.\n'}),
+    cfg(),
+  );
+  const yo = 'ana@x.es',
+    o = {chat: 'c1', mensaje: 'm1'};
+  const mal = {
+    page_id: 5,
+    operations: [
+      {
+        op: 'replace_section',
+        heading: 'Paso 1. Clave',
+        hasta: 'Paso 2. Pedir',
+        markdown:
+          '## Paso 1. Clave\n\nA2.\n\n## Paso 2. Pedir\n\nB2.\n\n## Paso 3. Instalar\n\nX.\n\n## Paso 4. Comprobar\n\nC2.',
+      },
+    ],
+  };
+  await assert.rejects(
+    w.proposeUpdate(mal, undefined, yo, o),
+    e => e.code === 'STEPS_REPEATED' && /Paso 4\. Comprobar.*Paso 3\. Comprobar/.test(e.message),
+  );
+  assert.match(JSON.stringify(await w.proposeUpdate(mal, undefined, yo, o)), /Quedan pasos repetidos/);
+  const bien = structuredClone(mal);
+  bien.operations[0].hasta = 'Paso 3. Comprobar';
+  assert.doesNotMatch(
+    JSON.stringify(await w.proposeUpdate(bien, undefined, yo, {chat: 'c2', mensaje: 'm1'})),
+    /Quedan pasos/,
+  );
+  // Dos procedimientos en una página pueden repetir títulos: cada uno empieza en el paso 1.
+  const dos = {
+    page_id: 5,
+    operations: [{op: 'append', markdown: '## Paso 1. Clave\n\nOtro.\n\n## Paso 2. Pedir\n\nOtro.'}],
+  };
+  assert.equal((await w.proposeUpdate(dos, undefined, yo, {chat: 'c3', mensaje: 'm1'})).aplicado, false);
+});
+
+test('Propuestas: nadie agota las de los demás; al pasar de 20 caduca la más antigua de esa persona', async () => {
+  const api = fakeApi();
+  const g0 = api.get;
+  api.get = async (path, q) => (path === 'search' ? {data: []} : g0(path, q));
+  const w = new WriteService(api, cfg());
+  const ana = await w.proposeNewPage({book_id: 7, name: 'De Ana', markdown: 'x'}, undefined, 'ana@x.es');
+  for (let i = 0; i < 230; i++)
+    await w.proposeNewPage({book_id: 7, name: `Página número ${i}`, markdown: 'x'}, undefined, 'bucle@x.es');
+  assert.equal(w.pending.size, 21);
+  assert.ok(w.pending.has(ana.change_id));
+});
+
+test('Confirmar más de cinco cambios se rechaza antes de enseñar el formulario', async () => {
+  const w = new WriteService(fakeApi(), cfg());
+  await assert.rejects(w.describeForConfirmation('a,b,c,d,e,f', 'ana@x.es'), {code: 'INVALID'});
 });

@@ -6,7 +6,7 @@
 name: mcp-bookstack
 services:
   mcp-bookstack:
-    image: mcp-bookstack:0.5.1
+    image: mcp-bookstack:0.6.0
     build: .
     container_name: mcp-bookstack
     restart: unless-stopped
@@ -17,6 +17,8 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 512m
+    pids_limit: 128
+    logging: {driver: json-file, options: {max-size: 10m, max-file: "5"}}   # como mucho 50 MB de registro
     volumes:
       - mcp-bookstack-data:/data
 

@@ -1,5 +1,5 @@
 import {AppError} from './errors.mjs';
-import {codeBlocks, foldTitle as fold, listHeadings as headings} from './text.mjs';
+import {codeBlocks, foldTitle as fold, listHeadings as headings, locate} from './text.mjs';
 
 export const CHANGELOG = 'Registro de cambios';
 const CHANGELOG_HEADER = ['Fecha', 'Autor', 'Ticket', 'Cambio', 'Cómo deshacerlo'];
@@ -28,6 +28,73 @@ const markCodeLines = md => {
     {inCode} = codeBlocks(ls);
   return ls.map((l, i) => (inCode[i] && l.trim() ? '\0' + l : l));
 };
+
+/** Primer salto o repetición en los títulos numerados del mismo nivel («Paso 4» y después «Paso 6»). */
+function stepJump(md) {
+  let last = null;
+  for (const h of headings(md.split('\n'))) {
+    const m = /^(paso|fase|step)\s+(\d{1,3})\b/i.exec(h.text);
+    if (!m) continue;
+    const n = Number(m[2]);
+    if (last && last.level === h.level && n !== last.n + 1 && n !== 1)
+      return `«${m[1]} ${last.n}» y después «${m[1]} ${n}»`;
+    last = {level: h.level, n};
+  }
+  return null;
+}
+
+/** Pasos numerados repetidos o en orden inverso dentro de un mismo procedimiento, que before no tenía así. */
+export function brokenSteps(before, after) {
+  const read = md => {
+    const out = new Set(),
+      runs = new Map();
+    for (const h of headings(String(md ?? '').split('\n'))) {
+      const m = /^(?:paso|fase|step)\s+(\d{1,3})\b[\s.:)–—-]*(.*)$/i.exec(h.text);
+      if (!m) continue;
+      const n = Number(m[1]);
+      let run = runs.get(h.level);
+      if (!run || (n === 1 && run.last !== 1)) runs.set(h.level, (run = {last: 0, text: '', titles: new Map()}));
+      const title = fold(m[2]);
+      if (title && run.titles.has(title)) out.add(`«${run.titles.get(title)}» y «${h.text}» son el mismo paso`);
+      else if (n <= run.last) out.add(`«${h.text}» va después de «${run.text}»`);
+      if (title && !run.titles.has(title)) run.titles.set(title, h.text);
+      run.last = n;
+      run.text = h.text;
+    }
+    return out;
+  };
+  const old = read(before);
+  return [...read(after)].filter(x => !old.has(x));
+}
+
+/** Secciones que proposed cambiaba respecto a original y que en final vuelven a estar como en original. */
+export function lostSections(original, proposed, final) {
+  const read = md => {
+    const lines = String(md ?? '')
+      .replace(/\r\n/g, '\n')
+      .split('\n');
+    const heads = headings(lines);
+    const out = new Map([
+      [
+        '(inicio de la página)',
+        lines
+          .slice(0, heads[0]?.i ?? lines.length)
+          .join('\n')
+          .trim(),
+      ],
+    ]);
+    heads.forEach((h, i) => {
+      const body = lines
+        .slice(h.i + 1, heads[i + 1]?.i ?? lines.length)
+        .join('\n')
+        .trim();
+      if (fold(h.text) !== fold(CHANGELOG)) out.set(h.text, (out.has(h.text) ? out.get(h.text) + '\n\n' : '') + body);
+    });
+    return out;
+  };
+  const [o, p, f] = [original, proposed, final].map(read);
+  return [...new Set([...o.keys(), ...p.keys()])].filter(k => p.get(k) !== o.get(k) && f.get(k) === o.get(k));
+}
 
 /** finds: textos que las operaciones replace_text citan expresamente (para distinguir modificar una fila de perderla). */
 export function analyzeChange(before, after, finds = []) {
@@ -66,9 +133,14 @@ export function analyzeChange(before, after, finds = []) {
       .filter(l => isTableRow(l) && addedRows.includes(l) && !used.has(l));
     for (const l of unmatched) {
       // Solo si ese replace_text cita una única fila: sustituir una tabla entera no es modificar filas.
-      const cited = finds.some(
-        f => String(f).includes(l.trim()) && String(f).split('\n').filter(isTableRow).length === 1,
-      );
+      // Vale citar la fila entera o un trozo de ella (p. ej. dos primeras celdas): lo que no vale es sustituir varias filas.
+      const cited = finds.some(f => {
+        const s = String(f);
+        const fl = s.split('\n').filter(isTableRow);
+        if (fl.length > 1) return false;
+        if (!s.includes('\n')) return l.includes(s.trim()) || s.includes(l.trim());
+        return fl.length === 1 && (l.includes(fl[0].trim()) || s.includes(l.trim()));
+      });
       const k = !cited ? -1 : candidates.findIndex(x => columns(x).length === columns(l).length);
       if (k >= 0) modifiedRows.push([l, candidates.splice(k, 1)[0]]);
       else removedRows.push(l);
@@ -89,7 +161,7 @@ export function analyzeChange(before, after, finds = []) {
   );
   for (const [l, updated] of modifiedRows) {
     warnings.push(
-      `Aviso: modifica una fila que ya existía, de «${l.trim()}» a «${updated.trim()}». Si se pidió añadir una fila nueva, usa add_table_row.`,
+      `Aviso: modifica una fila que ya existía, de «${l.trim()}» a «${updated.trim()}». Es lo correcto si se pidió cambiar ese dato; solo si se pidió añadir otra fila sin tocar esta, usa add_table_row.`,
     );
   }
   if (removedRows.length) {
@@ -100,6 +172,30 @@ export function analyzeChange(before, after, finds = []) {
         .join(', ')}${removedRows.length > 10 ? ` y ${removedRows.length - 10} más` : ''}.`,
     );
   }
+  const jump = stepJump(after);
+  if (jump && jump !== stepJump(before))
+    warnings.push(`La numeración de los pasos salta: ${jump}. Corrígela si no es a propósito.`);
+  const imagesIn = l => (l[0] === '\0' ? [] : (l.match(/!\[[^[\]]{0,300}\]\([^()]{0,500}\)/g) ?? []));
+  const keptImages = new Set(after.split('\n').flatMap(imagesIn));
+  const removedImages = removedLines.flatMap(imagesIn).filter(i => !keptImages.has(i));
+  if (removedImages.length)
+    warnings.push(
+      `Quita ${removedImages.length} captura(s) de la página: ${removedImages.map(i => `«${i.slice(2, i.indexOf(']')) || 'sin descripción'}»`).join(', ')}.`,
+    );
+  // Órdenes que dejan de estar en la página: sirven para avisar de las demás páginas que aún las tienen.
+  const removedCode = [
+    ...new Set(
+      removedLines.flatMap(l =>
+        l[0] === '\0' ? [l.slice(1).trim()] : [...l.matchAll(/(?<!`)`([^`]{8,300})`(?!`)/g)].map(m => m[1].trim()),
+      ),
+    ),
+  ]
+    .filter(
+      c =>
+        c.length >= 8 && c.length <= 500 && /[\s/._-]/.test(c) && /[a-z]{3}/i.test(c) && !/^(#|\/\/|```|~~~)/.test(c),
+    )
+    .slice(0, 50)
+    .filter(c => !after.includes(c));
   const otherLines = removedLines.length - removedRowLines.length - removedSections.length - renamed.length;
   if (otherLines > 0) warnings.push(`Quita o cambia ${otherLines} línea(s) de texto.`);
   return {
@@ -107,9 +203,13 @@ export function analyzeChange(before, after, finds = []) {
     lineas_quitadas: removedLines.length,
     de_un_total_de: total,
     secciones_eliminadas: removedSections,
+    ordenes_quitadas: removedCode,
     filas_borradas: removedRows.map(l => l.trim()),
     avisos: warnings,
-    destructivo: removedSections.length > 0 || removedLines.length > Math.max(8, 0.4 * total),
+    // Sustituir un script o un apartado por otra versión de tamaño parecido no es borrar; quitar sin poner, sí.
+    destructivo:
+      removedSections.length > 0 ||
+      (removedLines.length > Math.max(8, 0.4 * total) && added.length < 0.8 * removedLines.length),
   };
 }
 
@@ -129,6 +229,38 @@ export const normalizeLineBreaks = t => {
     })
     .join('\n');
 };
+
+// Imagen en Markdown (![alt](src "título")) o en HTML (<img …>). Cada tramo tiene tope y excluye su propio comienzo:
+// con texto hostil el coste sigue siendo lineal (test/hostile.mjs).
+const IMAGE =
+  /!\[([^[\]\n]{0,500})\]\(\s{0,5}<?([^()<>\s]{0,2000})>?(?:\s{1,5}(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'))?\s{0,5}\)|<img\b[^<>\n]{0,3000}>/gi;
+const imgAttr = (tag, name) => new RegExp(`\\s${name}\\s*=\\s*["']([^"']*)["']`, 'i').exec(tag)?.[1] ?? '';
+
+/**
+ * Sustituye cada imagen fuera de los bloques y fragmentos de código por lo que devuelva `fn({alt, src})`;
+ * si devuelve undefined, la imagen queda igual.
+ */
+export function mapImages(markdown, fn) {
+  const lines = String(markdown ?? '').split('\n');
+  const {inCode} = codeBlocks(lines);
+  return lines
+    .map((line, i) =>
+      inCode[i]
+        ? line
+        : line
+            .split(/(`[^`]+`)/)
+            .map((part, k) =>
+              k % 2
+                ? part
+                : part.replace(IMAGE, (all, alt, src) => {
+                    const img = src === undefined ? {alt: imgAttr(all, 'alt'), src: imgAttr(all, 'src')} : {alt, src};
+                    return fn(img) ?? all;
+                  }),
+            )
+            .join(''),
+    )
+    .join('\n');
+}
 
 // ---------------------------------------------------------------- Markdown por secciones
 export const cleanHeading = h =>
@@ -174,7 +306,8 @@ function section(lines, wanted) {
       `Hay ${hits.length} secciones que encajan con «${wanted}»: ${hits.map(x => `«${x.ruta}» (línea ${x.i + 1})`).join(', ')}. Repite con el título completo tal como aparece aquí, sin la línea. Si no sabes cuál es, pregunta a la persona; si los títulos son idénticos, usa replace_text.`,
     );
   const h = hits[0];
-  const next = hs.find(x => x.i > h.i && x.level <= h.level);
+  const isLog = fold(h.text) === fold(CHANGELOG);
+  const next = hs.find(x => x.i > h.i && (x.level <= h.level || (!isLog && fold(x.text) === fold(CHANGELOG))));
   return {start: h.i, end: next ? next.i : lines.length, level: h.level, title: h.text};
 }
 
@@ -185,7 +318,7 @@ const trimEnd = (lines, from, to) => {
 };
 const cell = v =>
   String(v ?? '')
-    .replace(/\|/g, '\\|')
+    .replace(/(?<!\\)\|/g, '\\|') // la que ya venía escapada («ps \| grep», copiada de read_page) se queda igual
     .replace(/\r?\n/g, ' ')
     .trim();
 const row = cells => `| ${cells.map(cell).join(' | ')} |`;
@@ -246,13 +379,18 @@ export function applyOp(lines, op, internal = false) {
   const excerpt = (ls, a, b) => previewText(ls.slice(a, b).join('\n'), 6000);
   if (op.op === 'replace_text') {
     const text = lines.join('\n');
-    const n = text.split(op.find).length - 1;
     if (!op.find) throw new AppError('INVALID', 'replace_text requiere «find».');
+    let n = text.split(op.find).length - 1;
+    if (!n) {
+      const spans = locate(text, op.find);
+      n = spans.length;
+      if (n) op = {...op, find: text.slice(...spans[0])};
+    }
     if (n > 1) {
-      const where = lines.filter(l => l.includes(op.find)).slice(0, 5);
+      const where = [...new Set(lines.filter(l => l.includes(op.find)))];
       throw new AppError(
         'AMBIGUOUS',
-        `El texto «${op.find}» aparece ${n} veces, en estas líneas:\n${where.join('\n')}\n` +
+        `El texto «${op.find}» aparece ${n} veces, ${where.length > 5 ? 'entre ellas en estas líneas' : 'en estas líneas'}:\n${where.slice(0, 5).join('\n')}\n` +
           'Copia en find una línea entera distinta, o varias líneas seguidas (el bloque completo del script o comando) para cambiarlas de una vez.',
       );
     }
@@ -321,7 +459,13 @@ export function applyOp(lines, op, internal = false) {
   }
   if (op.op === 'add_table_row') {
     const t = tableIn(lines, sec);
-    if (!t) throw new AppError('NO_TABLE', `La sección «${sec.title}» no tiene una tabla.`);
+    if (!t)
+      throw new AppError(
+        'NO_TABLE',
+        lines.slice(sec.start, sec.end).some(l => /<table\b/i.test(l))
+          ? `La tabla de «${sec.title}» está en HTML (viene del editor visual). Añade la fila con replace_text: en find, la última fila <tr>…</tr> tal como sale en read_page; en replace, esa misma fila y detrás la nueva.`
+          : `La sección «${sec.title}» no tiene una tabla.`,
+      );
     const singleCell = op.row?.length === 1 && t.header.length > 1 ? columns(op.row[0]) : null; // «3 | 30 | Cámara» en una sola celda
     if (singleCell?.length === t.header.length) op = {...op, row: singleCell.map(c => c.replace(/\\\|/g, '|'))};
     if (!Array.isArray(op.row) || op.row.length !== t.header.length) {
@@ -331,11 +475,32 @@ export function applyOp(lines, op, internal = false) {
       );
     }
     const out = [...lines.slice(0, t.last), row(op.row), ...lines.slice(t.last)];
+    // Otra fila con la misma primera celda (la IP que ya estaba como «libre»): no se impide, se avisa.
+    let first = t.last;
+    while (first > 0 && isTableLine(lines[first - 1])) first--;
+    const key = fold(String(op.row[0]));
+    const same = key && lines.slice(first + 2, t.last).find(l => fold(columns(l)[0] ?? '') === key);
     return {
       lines: out,
       filas: [row(t.header), row(op.row)],
+      ...(same ? {repetidas: [same.trim()]} : {}),
       antes: excerpt(lines, sec.start, trimEnd(lines, sec.start, sec.end)),
       despues: excerpt(out, sec.start, trimEnd(out, sec.start, sec.end + 1)),
+    };
+  }
+  if (op.op === 'append_to_section' && op.al_principio) {
+    const out = [
+      ...lines.slice(0, sec.start + 1),
+      '',
+      ...op.markdown.trim().split('\n'),
+      ...lines.slice(sec.start + 1),
+    ];
+    const end = sec.start + 2 + op.markdown.trim().split('\n').length;
+    if (out[end]?.trim()) out.splice(end, 0, '');
+    return {
+      lines: out,
+      antes: excerpt(lines, sec.start, trimEnd(lines, sec.start, sec.end)),
+      despues: excerpt(out, sec.start, trimEnd(out, sec.start, sec.end + out.length - lines.length)),
     };
   }
   if (op.op === 'append_to_section') {
@@ -344,11 +509,17 @@ export function applyOp(lines, op, internal = false) {
     if (rows) {
       let ls = lines;
       const checkedRows = [row(t.header), ...rows.map(row)];
-      for (const f of rows) ls = applyOp(ls, {op: 'add_table_row', heading: op.heading, row: f}, internal).lines;
+      const repeated = [];
+      for (const f of rows) {
+        const r = applyOp(ls, {op: 'add_table_row', heading: op.heading, row: f}, internal);
+        repeated.push(...(r.repetidas ?? []));
+        ls = r.lines;
+      }
       const s2 = section(ls, op.heading);
       return {
         lines: ls,
         filas: checkedRows,
+        ...(repeated.length ? {repetidas: repeated} : {}),
         antes: excerpt(lines, sec.start, trimEnd(lines, sec.start, sec.end)),
         despues: excerpt(ls, s2.start, trimEnd(ls, s2.start, s2.end)),
       };
@@ -356,7 +527,7 @@ export function applyOp(lines, op, internal = false) {
     if (t && !op.formato_libre && !op.markdown.trim().split('\n').every(isTableLine)) {
       throw new AppError(
         'USE_TABLE_ROW',
-        `La sección «${sec.title}» tiene una tabla con columnas: ${t.header.join(' | ')}. Para añadir un elemento usa add_table_row con esas ${t.header.length} columnas, en ese orden, p. ej. {"op":"add_table_row","heading":"${sec.title}","row":[${t.header.map(h => JSON.stringify('<' + h + '>')).join(',')}]}. Si de verdad quieres texto fuera de la tabla, repite con formato_libre=true.`,
+        `La sección «${sec.title}» tiene una tabla con columnas: ${t.header.join(' | ')}. Para añadir un elemento usa add_table_row con esas ${t.header.length} columnas, en ese orden, p. ej. {"op":"add_table_row","heading":"${sec.title}","row":[${t.header.map(h => JSON.stringify('<' + h + '>')).join(',')}]}. Si de verdad quieres texto fuera de la tabla, repite con formato_libre=true (va al final de la sección) o con al_principio=true (justo debajo del título).`,
       );
     }
     const e = trimEnd(lines, sec.start, sec.end);
@@ -364,10 +535,66 @@ export function applyOp(lines, op, internal = false) {
     const isListItem = l => /^\s*(\d+[.)]|[-*+])\s/.test(l ?? '');
     const add = isListItem(lines[e - 1]) && isListItem(newLines[0]) ? newLines : ['', ...newLines];
     const out = [...lines.slice(0, e), ...add, ...lines.slice(e)];
-    return {lines: out, antes: excerpt(lines, sec.start, e), despues: excerpt(out, sec.start, e + add.length)};
+    // El final de una sección con subapartados cae dentro del último: se dice, para que no acabe donde no toca.
+    const sub = headings(lines.slice(0, e)).findLast(h => h.i > sec.start);
+    return {
+      lines: out,
+      antes: excerpt(lines, sec.start, e),
+      despues: excerpt(out, sec.start, e + add.length),
+      ...(sub ? {dentro_de: sub.text} : {}),
+    };
+  }
+  const checkDuplicateHeadings = (inserted, keptLines) => {
+    const existing = new Set(headings(keptLines).map(h => fold(h.text)));
+    const dup = headings(inserted).find(h => existing.has(fold(h.text)));
+    if (dup)
+      throw new AppError(
+        'DUPLICATE_SECTION',
+        `El texto nuevo repite el apartado «${dup.text}», que sigue estando en la página. Si quieres sustituir también ese apartado, añade hasta="${dup.text}" en replace_section; si no, quítalo del texto nuevo.`,
+      );
+  };
+  if (op.op === 'replace_section' && op.hasta) {
+    // Un procedimiento repartido en varios apartados (Paso 1 … Paso 6) por otro, aunque el nuevo tenga más o menos.
+    const last = section(lines, op.hasta);
+    if (last.start < sec.start)
+      throw new AppError(
+        'INVALID',
+        `«${last.title}» va antes que «${sec.title}»: pon en heading el primero y en hasta el último.`,
+      );
+    const end = sec.level < last.level ? last.end : Math.max(sec.end, last.end);
+    const log = headings(lines).find(h => fold(h.text) === fold(CHANGELOG));
+    if (!internal && log && log.i >= sec.start && log.i < end)
+      throw new AppError(
+        'USE_CHANGELOG',
+        'El tramo incluye el «Registro de cambios», que no se sustituye: pon en hasta el apartado anterior.',
+      );
+    const body = [...op.markdown.trim().split('\n'), ''];
+    checkDuplicateHeadings(body, [...lines.slice(0, sec.start), ...lines.slice(end)]);
+    const out = [...lines.slice(0, sec.start), ...body, ...lines.slice(end)];
+    return {
+      lines: out,
+      antes: excerpt(lines, sec.start, end),
+      despues: excerpt(out, sec.start, sec.start + body.length),
+    };
+  }
+  if (op.op === 'remove_section') {
+    const out = [...lines.slice(0, sec.start), ...lines.slice(sec.end)];
+    const rest = stripChangelog(out).lines.filter(l => l.trim());
+    if (rest.length < 3)
+      throw new AppError(
+        'DESTRUCTIVE',
+        `Quitar la sección «${sec.title}» dejaría la página prácticamente vacía. Si quieres enviar la página entera a la papelera, usa propose_delete_page (si está activado) o pídeselo al responsable del libro.`,
+      );
+    return {
+      lines: out,
+      antes: excerpt(lines, sec.start, trimEnd(lines, sec.start, sec.end)),
+      despues: '(sección eliminada)',
+      seccion: sec.title,
+    };
   }
   if (op.op === 'replace_section') {
     const body = ['', ...stripRepeatedHeading(op.markdown, sec.title).trim().split('\n'), ''];
+    checkDuplicateHeadings(body, [...lines.slice(0, sec.start + 1), ...lines.slice(sec.end)]);
     const out = [...lines.slice(0, sec.start + 1), ...body, ...lines.slice(sec.end)];
     return {
       lines: out,
@@ -383,9 +610,30 @@ const CHANGE_DESCRIPTIONS = {
   append_to_section: o => `Texto añadido en «${cleanHeading(o.heading)}»`,
   add_section: o => `Sección «${cleanHeading(o.heading)}» añadida`,
   replace_section: o => `Sección «${cleanHeading(o.heading)}» actualizada`,
+  remove_section: o => `Sección «${cleanHeading(o.heading)}» eliminada`,
   replace_text: () => 'Texto corregido', // sin citarlo: puede ser justo una contraseña que se está quitando
   append: () => 'Texto añadido al final',
 };
+/** Fila que un modelo manda para el «Registro de cambios»: se aprovecha lo que describe; la fecha y el autor los pone el servidor. */
+export function takeChangelogRows(operations) {
+  const rows = operations.filter(o => o.op === 'add_table_row' && fold(cleanHeading(o.heading)) === fold(CHANGELOG));
+  if (!rows.length) return {operations, fromRow: null};
+  const r = rows[0].row;
+  return {
+    operations: operations.filter(o => !rows.includes(o)),
+    fromRow:
+      r.length === CHANGELOG_HEADER.length
+        ? Object.fromEntries(
+            [
+              ['ticket', given(r[2])],
+              ['cambio', given(r[3])],
+              ['deshacer', given(r[4]).slice(0, 300)],
+            ].filter(([, v]) => v),
+          )
+        : {},
+  };
+}
+
 /** Descripción del cambio a partir de las operaciones, sin añadir nada que no esté en ellas. */
 export const describeChange = (operations, renamedTo, chapterTarget) =>
   [

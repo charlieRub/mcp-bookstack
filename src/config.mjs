@@ -39,6 +39,28 @@ const credential = max => ({
 });
 const secret = max => ({zod: z.string().max(max), parse: v => v, secret: true, limits: `hasta ${max} caracteres`});
 const splitList = v => v.split(/[\s,;]+/).filter(Boolean);
+const people = () => ({
+  zod: z.array(z.string().regex(/^(?:\*|[^\s@*]+)@[^\s@*]+$/)).max(500),
+  def: [],
+  parse: splitList,
+  limits: 'correos separados por comas; *@dominio = todo el dominio',
+});
+/** Un correo identifica a la misma persona con mayúsculas o sin ellas. */
+export const normalizeEmail = x =>
+  String(x ?? '')
+    .slice(0, 200)
+    .trim()
+    .toLowerCase();
+
+/** ¿Está esta persona en la lista? Una lista vacía no limita; con lista, quien llega sin identificar no entra. */
+export const inList = (list, email) => {
+  if (!list?.length) return true;
+  const who = normalizeEmail(email);
+  if (!who.includes('@')) return false;
+  return list.some(x =>
+    x.startsWith('*@') ? who.slice(who.lastIndexOf('@')) === x.slice(1).toLowerCase() : who === x.toLowerCase(),
+  );
+};
 
 // clave: [variable de entorno, tipo, explicación]
 export const OPTION_GROUPS = {
@@ -65,6 +87,16 @@ export const OPTION_GROUPS = {
     ],
   },
   'Permisos y escritura': {
+    allowed_users: [
+      'BOOKSTACK_ALLOWED_USERS',
+      people(),
+      'Quién puede usar el MCP, por el correo con el que entra en el chat. Vacío = quien deje entrar el cliente. Se comprueba en cada llamada, también para las cuentas de administración.',
+    ],
+    write_users: [
+      'BOOKSTACK_WRITE_USERS',
+      people(),
+      'De ellos, quién puede proponer y guardar cambios; el resto solo consulta. Vacío = todos los que pueden usarlo.',
+    ],
     enabled_tools: [
       'BOOKSTACK_TOOLS',
       {
@@ -106,10 +138,25 @@ export const OPTION_GROUPS = {
       'Solo en el archivo JSON; con variables se activa al indicar BOOKSTACK_WRITE_BOOKS, BOOKSTACK_WRITE_SHELVES o BOOKSTACK_WRITE_ALL.',
     ],
     write_dry_run: ['BOOKSTACK_WRITE_DRY_RUN', boolean(false), 'Ensayo: propone cambios pero nunca los guarda.'],
+    allow_delete: [
+      'BOOKSTACK_ALLOW_DELETE',
+      boolean(false),
+      'Permite enviar páginas a la papelera de BookStack (de una en una, con propuesta y confirmación). Nunca borra libros ni estantes.',
+    ],
     confirm_form: [
       'BOOKSTACK_CONFIRM_FORM',
       boolean(true),
       'Si el cliente admite formularios MCP (elicitation, p. ej. Open WebUI), apply_change pide a la persona que acepte el cambio en uno.',
+    ],
+    require_form: [
+      'BOOKSTACK_REQUIRE_FORM',
+      boolean(false),
+      'No guarda nada sin ese formulario: si el cliente no lo admite, no se puede escribir. Recomendado con Open WebUI.',
+    ],
+    chat_images: [
+      'BOOKSTACK_CHAT_IMAGES',
+      boolean(false),
+      'Admite capturas adjuntas en el chat (POST /adjuntos) para subirlas a BookStack al aceptar un cambio. Solo PNG y JPEG, rehechos sin metadatos. Necesita el filtro de Open WebUI.',
     ],
     write_author: ['BOOKSTACK_WRITE_AUTHOR', text(80), 'Autor del registro de cambios si no llega el usuario.'],
     write_max_chars: [
@@ -194,7 +241,7 @@ export const OPTION_GROUPS = {
     ],
     default_read_limit: [
       'BOOKSTACK_READ_LIMIT',
-      integer(500, 20000, 6000),
+      integer(500, 20000, 20000),
       'Caracteres por defecto al leer una página.',
     ],
     search_match_pages: [
@@ -278,7 +325,11 @@ export const OPTION_GROUPS = {
       integer(1000, 60000, 40000),
       'Respuesta máxima de una herramienta.',
     ],
-    max_image_bytes: ['BOOKSTACK_MAX_IMAGE_BYTES', integer(10240, 8388608, 3145728), 'Tamaño máximo de una captura.'],
+    max_image_bytes: [
+      'BOOKSTACK_MAX_IMAGE_BYTES',
+      integer(10240, 8388608, 8388608),
+      'Tamaño máximo de una captura (por defecto 8 MiB, igual que /adjuntos).',
+    ],
   },
 };
 
@@ -401,6 +452,18 @@ function readConfigFile(path) {
   }
 }
 
+// Las que no están en OPTIONS y se leen aparte.
+const OTHER_VARIABLES = new Set(
+  'CONFIG_FILE HTTP_CONFIG_FILE MTLS_CONFIG_FILE TOKEN_ID TOKEN_SECRET BASE_URL WRITE_BOOKS WRITE_SHELVES WRITE_ALL PROFILE'
+    .split(' ')
+    .map(x => `BOOKSTACK_${x}`),
+);
+/** Variables BOOKSTACK_* que nadie lee: casi siempre una errata (BOOKSTACK_WRITE_DRYRUN), y sin aviso el ajuste se pierde. */
+export const unknownVariables = (env = process.env) =>
+  Object.keys(env).filter(
+    k => /^BOOKSTACK_/.test(k) && !OTHER_VARIABLES.has(k) && !Object.values(OPTIONS).some(([v]) => v === k),
+  );
+
 /** Archivo JSON (BOOKSTACK_CONFIG_FILE) y, por encima, las variables de entorno. */
 export function loadConfig(env = process.env) {
   if (env.NODE_TLS_REJECT_UNAUTHORIZED === '0') fail('No se permite desactivar la verificación TLS.');
@@ -418,14 +481,14 @@ export function loadConfig(env = process.env) {
     if (ids.some(x => !/^[1-9]\d*$/.test(x)))
       fail('BOOKSTACK_WRITE_BOOKS debe ser una lista de IDs numéricos separados por comas.');
     values.write_books = ids.map(Number);
-    values.write_enabled = ids.length > 0;
+    values.write_enabled = ids.length > 0 || Boolean(values.write_shelves?.length);
   }
   if (env.BOOKSTACK_WRITE_SHELVES !== undefined) {
     const ids = splitList(env.BOOKSTACK_WRITE_SHELVES);
     if (ids.some(x => !/^[1-9]\d*$/.test(x)))
       fail('BOOKSTACK_WRITE_SHELVES debe ser una lista de IDs numéricos separados por comas.');
     values.write_shelves = ids.map(Number);
-    if (ids.length) values.write_enabled = true;
+    values.write_enabled = ids.length > 0 || Boolean(values.write_books?.length);
   }
   if (values.write_all === true) values.write_enabled = true;
   // Perfil para modelos locales pequeños: menos texto por llamada (leer el prompt es lo que más tarda en CPU).

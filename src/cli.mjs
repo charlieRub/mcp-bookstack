@@ -7,7 +7,7 @@ import {BookStackApi} from './bookstack-api.mjs';
 import {SectionIndex} from './search-index.mjs';
 import {startHttps} from './https.mjs';
 import {startHttpBearer} from './http-bearer.mjs';
-import {describeConfig, loadConfig} from './config.mjs';
+import {describeConfig, loadConfig, unknownVariables} from './config.mjs';
 import {createServer} from './server.mjs';
 import {WikiStructure} from './structure.mjs';
 import {createProposalStore} from './proposal-store.mjs';
@@ -72,21 +72,40 @@ function startServer(config, args) {
 
 function main() {
   const config = loadConfig();
+  const unknown = unknownVariables();
+  if (unknown.length)
+    writeLog({
+      event: 'config_warning',
+      message: 'Variables que no existen y no se aplican (¿errata?)',
+      variables: unknown,
+    });
   if (process.argv.includes('--config'))
     return void process.stdout.write(JSON.stringify(describeConfig(config), null, 2) + '\n');
   const [mode, handle] = startServer(config, process.argv);
   handle.server?.once('listening', () => writeLog({event: `${mode}_listening`, port: handle.server.address().port}));
+  // Puerto ocupado o sin permiso para abrirlo: se dice en el registro y se sale, sin volcado.
+  handle.server?.once('error', error => {
+    writeLog({event: 'startup_error', error: {code: error.code ?? 'LISTEN', message: 'No se pudo abrir el puerto.'}});
+    process.exit(1);
+  });
   let closing = false;
   const close = async () => {
     if (!closing) {
       closing = true;
-      await handle.close();
+      await handle.close().catch(error => {
+        writeLog({event: 'shutdown_error', ...publicError(error)});
+        process.exitCode = 1;
+      });
     }
   };
   if (mode === 'stdio') process.stdin.once('end', close);
   process.once('SIGINT', close);
   process.once('SIGTERM', close);
 }
+
+process.on('unhandledRejection', error => {
+  writeLog({event: 'unhandled_rejection', ...publicError(error)});
+});
 
 try {
   main();

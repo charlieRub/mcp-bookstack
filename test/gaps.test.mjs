@@ -60,3 +60,20 @@ test('Escritura: apply_change se anuncia como destructiva y las propuestas como 
     await mock.close();
   }
 });
+
+test('Huecos: si el archivo no se puede escribir, la persona no ve un error y queda en el registro', async () => {
+  const mock = await mockServer(vacio);
+  const c = await spawnClient(mock.url, {env: {GAPS_FILE: '/no-existe/huecos.jsonl'}});
+  try {
+    const r = await c.client.callTool({
+      name: 'report_missing_doc',
+      arguments: {tema: 'alta de empleados en Salesforce'},
+    });
+    assert.equal(r.structuredContent.ok, true);
+    assert.match(c.logs(), /hueco_documentacion/);
+    assert.match(c.logs(), /huecos_no_guardados/);
+  } finally {
+    await c.close();
+    await mock.close();
+  }
+});

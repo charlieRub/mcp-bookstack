@@ -22,8 +22,8 @@ COPY src ./src
 COPY LICENSE NOTICE.md ./
 # Única carpeta escribible: caché de vectores (montar un volumen en /data). El resto, solo lectura.
 RUN mkdir -p /data && chown node:node /data && chmod 700 /data
-ENV NODE_ENV=production MCP_HOST=0.0.0.0 MCP_PORT=8765
+ENV NODE_ENV=production NODE_OPTIONS=--max-old-space-size=384 MCP_HOST=0.0.0.0 MCP_PORT=8765
 USER node
 EXPOSE 8765
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD wget -qO- http://127.0.0.1:8765/healthz >/dev/null || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD wget -qO- http://127.0.0.1:${MCP_PORT}/healthz >/dev/null || exit 1
 ENTRYPOINT ["node", "src/cli.mjs", "--http"]

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {SectionIndex, sectionsOf, tokens} from '../src/search-index.mjs';
+import {SectionIndex, isTypoOf, sectionsOf, tokens} from '../src/search-index.mjs';
 
 // Convierte las respuestas simuladas {ok, status, json} en Response reales, como las de fetch.
 const asResponse =
@@ -624,7 +624,7 @@ test('Índice: al filtrar por libro se buscan sus páginas, no solo las que entr
 
 test('HTML: entidades decodificadas una sola vez y títulos como secciones', () => {
   assert.deepEqual(sectionsOf({html: '<h2 id="x">Uso</h2><pre>a &gt; b &amp;&amp; c &amp;lt;</pre>'}), [
-    {head: 'Uso', body: 'a > b && c &lt;', parent: '', section: 1},
+    {head: 'Uso', body: '```\na > b && c &lt;\n```', parent: '', section: 1},
   ]);
 });
 
@@ -701,7 +701,7 @@ test('Secciones con el mismo nombre llevan su sección padre; el título de la p
   ]);
 });
 
-test('Los trozos de una sección larga salen unidos en un solo resultado y en orden', async () => {
+test('Los trozos de una sección larga salen unidos y en orden si caben juntos; si no, aparte', async () => {
   const largo = Array.from(
     {length: 6},
     (_, i) => `Paso ${i + 1}: comando-${i + 1} con su explicación. ` + 'texto '.repeat(60),
@@ -719,9 +719,15 @@ test('Los trozos de una sección larga salen unidos en un solo resultado y en or
   await ix.refresh();
   assert.ok(ix.pages.get(1).chunks.length > 1, 'la sección se parte en trozos');
   const r = await ix.search('procedimiento comando');
-  assert.equal(r.results.length, 1);
-  const body = r.results[0].c.body;
-  assert.ok(body.indexOf('comando-1') < body.indexOf('comando-6'));
+  assert.ok(
+    r.results.length > 1 && r.results.every(x => x.c.body.length <= ix.config.section_chars),
+    'unidos pasarían del límite y se recortaría justo lo que se busca',
+  );
+  const amplio = new SectionIndex(fakeApi(pages), {...cfg, section_chars: 8000});
+  await amplio.refresh();
+  const [unico, ...resto] = (await amplio.search('procedimiento comando')).results;
+  assert.equal(resto.length, 0);
+  assert.ok(unico.c.body.indexOf('comando-1') < unico.c.body.indexOf('comando-6'));
 });
 
 test('Índice: si la wiki supera index_max_pages no se carga en memoria y se avisa', async () => {
@@ -791,4 +797,125 @@ test('Página corta pero buena: si es la que mejor coincide sigue arriba; solo c
   assert.equal(ix.pages.get(1).thin, true);
   const r = await ix.search('Zabbix alta de host agente Linux');
   assert.equal(r.results[0].id, 1, 'la página de Zabbix, aunque corta, va primera');
+});
+
+test('Búsqueda: título exacto, identificadores sin guion, erratas y sinónimos de varias palabras', async () => {
+  const page = (id, name, markdown) => ({id, name, book_id: 1, updated_at: 'a', markdown});
+  const relleno = 'Inventario de la VPN: la VPN y su inventario. '.repeat(12);
+  const pages = Object.fromEntries(
+    [
+      page(1, 'Guía general', `# Guía\n\n${relleno}`),
+      page(2, 'Inventario VPN', '# Inventario\n\nTabla de direcciones.'),
+      page(3, 'Switches', '# Switches\n\n## SW-07\n\nPlanta 7.\n\n## SW-08\n\nPlanta 8.'),
+      page(4, 'Actualizar Grafana', '# Actualizar\n\nEjecuta omd stop.'),
+      page(5, 'Redes', '# Redes\n\nTeletrabajo con el cliente oficial.'),
+    ].map(p => [p.id, p]),
+  );
+  const ix = new SectionIndex(fakeApi(pages), cfg);
+  await ix.refresh();
+  const first = async q => {
+    const r = await ix.search(q);
+    return [r.results[0]?.id, r.corrected.map(c => `${c.buscado}>${c.encontrado}`).join()];
+  };
+  assert.deepEqual(await first('inventario vpn'), [2, '']);
+  assert.deepEqual(await first('sw07'), [3, 'sw07>sw-07']);
+  assert.equal((await ix.search('sw07')).results[0].c.head, 'SW-07');
+  assert.deepEqual(ix.pagesWith(['omd  stop', 'nada'], 1), [
+    {id: 4, nombre: 'Actualizar Grafana', libro: '', textos: ['omd  stop']},
+  ]);
+  assert.deepEqual(ix.pagesWith(['omd stop'], 4), []);
+  assert.deepEqual(await first('grafna'), [4, 'grafna>grafana']);
+  assert.deepEqual(await first('trabajar desde casa'), [5, '']);
+  assert.deepEqual((await ix.search('cómo se configura un Palo Alto')).uncoveredTerms, ['palo alto']);
+  // Una palabra corta no se corrige: cambiaría de tema.
+  assert.deepEqual(await first('redis'), [undefined, '']);
+  for (const [a, b, ok] of [
+    ['proxmox', 'prosmox', true],
+    ['grfaana', 'grafana', true],
+    ['grafana', 'grafanaa', true],
+    ['grafana', 'gramna', false],
+    ['fuente', 'puente', false],
+  ])
+    assert.equal(isTypoOf(a, b), ok, `${a}/${b}`);
+});
+
+test('Índice incremental: upsertPage y removePage producen resultados idénticos a rebuildPostings', async () => {
+  const mk = (id, name, markdown) => ({
+    id,
+    book_id: 1,
+    chapter_id: null,
+    name,
+    slug: `p${id}`,
+    updated_at: '2026-01-01T00:00:00Z',
+    markdown,
+  });
+  const initial = Object.fromEntries(
+    [
+      mk(1, 'Servicio Web', '# Servicio Web\n\n## Puertos\n\nPuerto 8080 en nodo-01.'),
+      mk(2, 'Base de datos', '# Base de datos\n\n## Copias\n\nCopia diaria a las 02:00 en db-01.'),
+      mk(3, 'Obsoleta', '# Obsoleta\n\n## Antiguo\n\nTexto retirado de prueba.'),
+    ].map(p => [p.id, p]),
+  );
+  const inc = new SectionIndex(fakeApi(initial), cfg);
+  await inc.refresh();
+  inc.upsertPage(mk(2, 'Base de datos', '# Base de datos\n\n## Copias\n\nCopia diaria a las 04:00 en db-02.'));
+  inc.upsertPage(mk(4, 'Balanceador', '# Balanceador\n\n## Reglas\n\nRedirige tráfico hacia nodo-01 y db-02.'));
+  inc.removePage(3);
+
+  const fresh = new SectionIndex(
+    fakeApi({
+      1: mk(1, 'Servicio Web', '# Servicio Web\n\n## Puertos\n\nPuerto 8080 en nodo-01.'),
+      2: mk(2, 'Base de datos', '# Base de datos\n\n## Copias\n\nCopia diaria a las 04:00 en db-02.'),
+      4: mk(4, 'Balanceador', '# Balanceador\n\n## Reglas\n\nRedirige tráfico hacia nodo-01 y db-02.'),
+    }),
+    cfg,
+  );
+  await fresh.refresh();
+
+  assert.equal(inc.allChunks.length, fresh.allChunks.length);
+  assert.equal(inc.avgPageLength, fresh.avgPageLength);
+  assert.equal(inc.avgSectionLength, fresh.avgSectionLength);
+  assert.equal(inc.postings.size, fresh.postings.size);
+  assert.deepEqual(inc.pagesWith([], 1), []);
+  const rInc = await inc.search('db-02 nodo-01');
+  const rFresh = await fresh.search('db-02 nodo-01');
+  assert.deepEqual(
+    rInc.results.map(x => x.id),
+    rFresh.results.map(x => x.id),
+  );
+  assert.equal((await inc.search('retirado antiguo')).results.length, 0);
+});
+
+test('Índice incremental: tras escrituras y borrados, el estado es el mismo que reconstruirlo entero (BM25, medias, identificadores)', async () => {
+  const page = (id, name, markdown, extra = {}) => ({id, name, book_id: 1, updated_at: 'a', markdown, ...extra});
+  const pages = {
+    1: page(1, 'Switch central', '# Switch central\n\n## Puertos\n\nEl sw-07 enlaza con srv-001 por la VLAN 20.'),
+    2: page(2, 'Servidor de ficheros', '# Ficheros\n\n## Cuotas\n\nCuotas en srv-001 y copias nocturnas.'),
+    3: page(3, 'Retirada', '# Retirada\n\n## Antiguo\n\nEl sw.07 quedó fuera de servicio.'),
+  };
+  const ix = new SectionIndex(fakeApi(pages), cfg);
+  await ix.refresh();
+  ix.upsertPage(page(2, 'Servidor de ficheros', '# Ficheros\n\n## Cuotas\n\nCuotas en srv-002, sw_07 y copias.'));
+  ix.upsertPage(page(4, 'Router', '# Router\n\n## Rutas\n\nRuta por defecto hacia sw-07 y srv-002.'));
+  ix.removePage(3);
+  ix.upsertPage(page(5, 'Borrador', '# Borrador\n\nTexto.', {draft: true}));
+  // x.n solo fija el orden: la versión incremental deja huecos en la numeración y la reconstrucción no.
+  const sec = x => `${x.id}/${x.c.position}`;
+  const foto = async () => ({
+    chunks: ix.allChunks.map(sec),
+    avg: [ix.avgPageLength, ix.avgSectionLength],
+    postings: [...ix.postings].map(([t, l]) => [t, l.map(sec)]).sort(),
+    identifiers: [...ix.identifiers].sort(),
+    vocabulary: [...ix.vocabulary].sort(),
+    busquedas: await Promise.all(
+      ['sw-07', 'sw.07', 'srv-002 cuotas', 'ruta por defecto', 'copias nocturnas'].map(async q =>
+        (await ix.search(q)).results.map(x => [x.id, x.c.head, x.s]),
+      ),
+    ),
+  });
+  const incremental = await foto();
+  ix.rebuildPostings();
+  assert.deepEqual(incremental, await foto());
+  assert.equal(ix.pages.has(3), false);
+  assert.equal(ix.pages.has(5), false, 'los borradores no entran');
 });

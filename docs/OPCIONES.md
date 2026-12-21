@@ -2,7 +2,7 @@
 
 > Generado por `npm run docs:options` desde `src/config.mjs`. No lo edites a mano: un test comprueba que coincide.
 
-Hay 65 opciones, pero solo **tres son obligatorias**: `BOOKSTACK_URL`, `BOOKSTACK_TOKEN_ID` y `BOOKSTACK_TOKEN_SECRET`. Los demás valores por defecto son los que mejor resultado dieron en las pruebas.
+Hay 70 opciones, pero solo **tres son obligatorias**: `BOOKSTACK_URL`, `BOOKSTACK_TOKEN_ID` y `BOOKSTACK_TOKEN_SECRET`. Los demás valores por defecto son los que mejor resultado dieron en las pruebas.
 
 Se pueden dar como variables de entorno o en un JSON con permisos 600 (`BOOKSTACK_CONFIG_FILE`) usando el nombre de la columna «En el JSON». Si están en los dos sitios, gana la variable.
 
@@ -25,13 +25,18 @@ Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (
 
 | Variable | En el JSON | Por defecto | Valores | Para qué sirve |
 |---|---|---|---|---|
+| `BOOKSTACK_ALLOWED_USERS` | `allowed_users` | vacío | correos separados por comas; *@dominio = todo el dominio | Quién puede usar el MCP, por el correo con el que entra en el chat. Vacío = quien deje entrar el cliente. Se comprueba en cada llamada, también para las cuentas de administración. |
+| `BOOKSTACK_WRITE_USERS` | `write_users` | vacío | correos separados por comas; *@dominio = todo el dominio | De ellos, quién puede proponer y guardar cambios; el resto solo consulta. Vacío = todos los que pueden usarlo. |
 | `BOOKSTACK_TOOLS` | `enabled_tools` | todas | search, read_page, get_image, list_content, read_container, wiki_map, recent_changes, health | Herramientas de lectura que ve el modelo. Recomendado: search,read_page,list_content, y wiki_map si se escribe. |
 | `BOOKSTACK_WRITE_BOOKS` | `write_books` | vacío | IDs separados por comas | Libros donde se puede escribir. Vacío = solo lectura. |
 | `BOOKSTACK_WRITE_SHELVES` | `write_shelves` | vacío | IDs separados por comas | Estantes donde se puede escribir: sus libros se pueden editar y se pueden crear libros nuevos en ellos. |
 | `BOOKSTACK_WRITE_ALL` | `write_all` | `false` | true / false | Escribir en cualquier libro que permitan los permisos del usuario de BookStack, y crear estantes. El límite lo ponen los roles de BookStack. |
 | — | `write_enabled` | `false` | true / false | Solo en el archivo JSON; con variables se activa al indicar BOOKSTACK_WRITE_BOOKS, BOOKSTACK_WRITE_SHELVES o BOOKSTACK_WRITE_ALL. |
 | `BOOKSTACK_WRITE_DRY_RUN` | `write_dry_run` | `false` | true / false | Ensayo: propone cambios pero nunca los guarda. |
+| `BOOKSTACK_ALLOW_DELETE` | `allow_delete` | `false` | true / false | Permite enviar páginas a la papelera de BookStack (de una en una, con propuesta y confirmación). Nunca borra libros ni estantes. |
 | `BOOKSTACK_CONFIRM_FORM` | `confirm_form` | `true` | true / false | Si el cliente admite formularios MCP (elicitation, p. ej. Open WebUI), apply_change pide a la persona que acepte el cambio en uno. |
+| `BOOKSTACK_REQUIRE_FORM` | `require_form` | `false` | true / false | No guarda nada sin ese formulario: si el cliente no lo admite, no se puede escribir. Recomendado con Open WebUI. |
+| `BOOKSTACK_CHAT_IMAGES` | `chat_images` | `false` | true / false | Admite capturas adjuntas en el chat (POST /adjuntos) para subirlas a BookStack al aceptar un cambio. Solo PNG y JPEG, rehechos sin metadatos. Necesita el filtro de Open WebUI. |
 | `BOOKSTACK_WRITE_AUTHOR` | `write_author` | — | hasta 80 caracteres | Autor del registro de cambios si no llega el usuario. |
 | `BOOKSTACK_WRITE_MAX_CHARS` | `write_max_chars` | `100000` | 200–500000 | Tamaño máximo del texto de un cambio. |
 | `BOOKSTACK_TICKET_PATTERN` | `ticket_pattern` | — | hasta 200 caracteres | Formato obligatorio del ticket, como expresión regular que debe cumplir el ticket entero (p. ej. [A-Z]+-[0-9]+). Usa un patrón sencillo: se evalúa con cada propuesta. Vacío = el ticket es opcional y libre. |
@@ -63,7 +68,7 @@ Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (
 | `CONTEXT_NEIGHBOR` | `context_neighbor` | `true` | true / false | Añade la sección siguiente cuando la encontrada es corta. |
 | `EXACT_BOOST` | `exact_boost` | `0` | 0–10 | Refuerzo de identificadores (SRV-01, INC123). 0 = automático: 1,5 sin embeddings. |
 | `BOOKSTACK_SEARCH_LIMIT` | `default_search_limit` | `10` | 1–20 | Resultados por defecto (el índice da como mucho 8). |
-| `BOOKSTACK_READ_LIMIT` | `default_read_limit` | `6000` | 500–20000 | Caracteres por defecto al leer una página. |
+| `BOOKSTACK_READ_LIMIT` | `default_read_limit` | `20000` | 500–20000 | Caracteres por defecto al leer una página. |
 | `BOOKSTACK_MATCH_PAGES` | `search_match_pages` | `6` | 0–10 | Sin índice: páginas de las que se extraen líneas. |
 
 ## Embeddings (opcional)
@@ -106,7 +111,7 @@ Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (
 | `BOOKSTACK_MAX_QUEUE` | `max_queue` | `16` | 0–100 | Peticiones en espera antes de responder «ocupado». |
 | `BOOKSTACK_MAX_RESPONSE_BYTES` | `max_response_bytes` | `2097152` | 1024–8388608 | Respuesta máxima de BookStack. |
 | `BOOKSTACK_MAX_OUTPUT_CHARS` | `max_output_chars` | `40000` | 1000–60000 | Respuesta máxima de una herramienta. |
-| `BOOKSTACK_MAX_IMAGE_BYTES` | `max_image_bytes` | `3145728` | 10240–8388608 | Tamaño máximo de una captura. |
+| `BOOKSTACK_MAX_IMAGE_BYTES` | `max_image_bytes` | `8388608` | 10240–8388608 | Tamaño máximo de una captura (por defecto 8 MiB, igual que /adjuntos). |
 
 ## Arranque y red
 

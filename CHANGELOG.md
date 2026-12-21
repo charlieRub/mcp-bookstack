@@ -1,13 +1,42 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-20)
 
+- Search: an exact page title comes first, identifiers match without their separator (“sw07” finds “SW-07”), one-letter typos in long words are corrected and multi-word synonyms are applied. Corrections are reported in `corregido`.
+- `read_page` returns up to 20,000 characters by default (was 6,000). When something is left, `falta_por_leer` says how much and how to continue.
+- Screenshots: image paths that do not exist in the BookStack gallery are replaced by a visible “Captura pendiente” mark instead of a broken image. `attached_images` keeps the number of marks in line with what the person attached.
+- `append_to_section` warns when the text would end up inside the last subsection; `al_principio=true` puts it right below the section title.
+- Adding a table row whose first cell already exists is allowed, but the proposal warns about it.
+- `propuesta_repetida` tells a model that keeps rebuilding the same valid proposal to show it.
 - `wiki_map`: the wiki tree (shelves → books → chapters) with page counts, what is editable and, with `topic`, where similar pages already are. It gives facts; the model decides where new content goes and the person confirms.
 - `propose_new_page` also creates books and shelves, or a page with its new chapter and book in one proposal. A new book is added to its shelf without removing the others. Existing chapters, books and shelves are never duplicated (case and accents ignored); similar names produce a warning.
 - `BOOKSTACK_WRITE_SHELVES` and `BOOKSTACK_WRITE_ALL` widen the write scope beyond `BOOKSTACK_WRITE_BOOKS`.
 - Confirmation form: when the client supports MCP elicitation (Open WebUI does), `apply_change` asks the person to accept the change in a form written by the server. `BOOKSTACK_CONFIRM_FORM=false` turns it off.
 - Search: short but relevant pages are no longer buried by the thin-page penalty; it now lowers their rank in each list instead of scaling the fused score.
 - Hardening: hidden characters and HTML comments are stripped from page text given to the model; embeddings and reranker URLs must use HTTPS outside localhost or a container network; `MCP_HOST` defaults to `127.0.0.1` outside Docker; Bearer scheme is case-insensitive; unexpected errors are logged with their cause.
+- The server never cuts the agent off. `hay_mas` says how many other sections of a page match and how to read them; `sin_novedad` says when a search brought nothing new. Results are always returned in full and the agent decides whether to keep searching.
+- `cobertura` says `sin_documentar` only when what is being asked is missing, and `parcial` when a single word is. Ordinary verbs at the start of a question are no longer taken for product names.
+- Nothing is shortened silently: truncated descriptions, tags, related pages, headings and screenshots are marked or counted. Pages with only screenshots can be found, and pages the index could not read are listed.
+- `search` accepts 2,000 characters (was 300).
+- `get_image` tells the model to say so if it cannot see the picture instead of guessing values.
+- Replacing an outdated procedure: `replace_section` with `hasta` swaps a whole run of sections (step 1 to step 6) for a new procedure, even a shorter one. The proposal and the form say which sections and screenshots disappear; the rest of the page and its change log stay.
+- `tambien_en` lists other pages that still contain commands a proposal removes.
+- A change-log row written by the model is no longer rejected: its description is used, and the server sets the date and author.
+- **Who can use it, enforced by the server:** `BOOKSTACK_ALLOWED_USERS` and `BOOKSTACK_WRITE_USERS`. Checked on every call, chat administrators included; unidentified callers are refused.
+- **`BOOKSTACK_REQUIRE_FORM=true`:** nothing is saved unless the person accepts it in the chat's form.
+- **Screenshots from the chat:** with the Open WebUI filter in `examples/open-webui`, attached images reach the server (`POST /adjuntos`), the model places them as `![…](adjunto:N)`, and they are uploaded to BookStack on acceptance. Only PNG and JPEG, checked and rebuilt without metadata or appended data. Off by default (`BOOKSTACK_CHAT_IMAGES`).
+- **External code review:** per-chat memory cap for screenshots, permissions checked before receiving them, per-person proposal quota, unclosed and `--!>` HTML comments hidden from the model, sanitized descriptions, and a cap on chained corrections.
+- **nginx:** the template accepts screenshots up to 8 MB (it used to cut at 1 MB).
+- **A new book or chapter sent with page text** no longer drops that text silently: the server explains how to create it with its page.
+- **Repeated or out-of-order steps** left by an update are pointed out before the proposal is made.
+- **Correcting a proposal keeps the rest of it:** `corrige` adds the adjustment to the unsaved proposal, and the server points out when a new proposal would drop earlier changes.
+- The form appears when the person asks for the change, not when they only ask how it would look.
+- `propose_page_update` with `deshacer=true` undoes the last change that person saved on a page (text, title, tags and chapter), with confirmation and only if nobody edited it afterwards.
+- `aviso_persona`: what the person should know before accepting is shown in the confirmation form, labelled as coming from the assistant. For a new page the form also lists its sections and similar pages.
+- A proposal warns when it leaves a gap in the step numbering.
+- Closing the confirmation form, or a form that never showed up, is no longer reported as the person rejecting the change. The form lists up to 12 changes and counts the rest.
+- Content that would run in the reader's browser (`<script>`, `onerror=`, `javascript:`) is rejected unless it is inside a code block. The author's name is stored without HTML tags.
+- Docker Compose: log rotation (50 MB at most) and a process limit.
 
 ## 0.5.1 (2026-12-19)
 

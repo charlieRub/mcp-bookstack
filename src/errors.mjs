@@ -16,4 +16,4 @@ export function aborted(signal) {
   if (signal?.aborted) throw new AppError('CANCELLED', 'Operación cancelada.');
 }
 /** Registro: una línea JSON por evento en stderr (stdout es del protocolo MCP en modo stdio). */
-export const writeLog = entry => process.stderr.write(JSON.stringify(entry) + '\n');
+export const writeLog = entry => process.stderr.write(JSON.stringify({ts: new Date().toISOString(), ...entry}) + '\n');

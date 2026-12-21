@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {aborted} from './errors.mjs';
-import {readBody} from './bookstack-api.mjs';
+import {auxiliaryFetch, readBody} from './bookstack-api.mjs';
 import {DEFAULTS} from './config.mjs';
 import {fold, htmlToText, listHeadings} from './text.mjs';
 
@@ -90,7 +90,7 @@ export const tokens = s =>
     .map(stem);
 
 // Sinónimos habituales de sistemas (español/inglés). Peso 0,5 frente al término original.
-const SYNONYM_GROUPS = [
+const SYNONYM_WORDS = [
   ['copia', 'backup', 'respaldo', 'copias'],
   ['restaurar', 'recuperar', 'restore', 'restauracion'],
   ['reiniciar', 'restart', 'reboot', 'reinicio'],
@@ -124,8 +124,32 @@ const SYNONYM_GROUPS = [
   ['firewall', 'cortafuegos', 'perimetral'],
   ['vpn', 'teletrabajo', 'desde casa', 'acceso remoto'],
   ['log', 'registro', 'logs', 'journal'],
-  ['tarea programada', 'cron', 'schtasks', 'timer'],
-].map(g => g.map(w => stem(fold(w))));
+  ['tarea programada', 'programar tarea', 'cron', 'schtasks', 'timer'],
+  ['sudo', 'permisos de administrador', 'permisos de root'],
+  ['ip fija', 'ip estatica', 'static ip'],
+];
+const SYNONYM_GROUPS = SYNONYM_WORDS.map(g => g.map(w => stem(fold(w))));
+// Los de varias palabras («desde casa») se buscan como frase en la pregunta: dan las raíces del resto de su grupo.
+const SYNONYM_PHRASES = SYNONYM_WORDS.flatMap(g =>
+  g
+    .filter(w => w.includes(' '))
+    .map(w => ({phrase: ` ${fold(w)} `, stems: [...new Set(g.filter(o => o !== w).flatMap(o => tokens(o)))]})),
+);
+
+// Erratas: una sola letra cambiada, de más, de menos o dos vecinas cruzadas («chekmk», «prosmox»), con la misma inicial.
+const MIN_TYPO_LENGTH = 6; // en palabras cortas una letra cambia de tema: redis / redes
+const MAX_CORRECTED = 4;
+const compact = w => w.replace(/[._-]/g, '');
+export function isTypoOf(a, b) {
+  if (a === b || a[0] !== b[0] || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (a.length === b.length)
+    return (
+      a.slice(i + 1) === b.slice(i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2))
+    );
+  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+}
 
 // Identificadores: con guion, punto o dos puntos entre letras/dígitos, o con dígitos (≥3 caracteres).
 export const extractIdentifiers = q => [
@@ -144,16 +168,39 @@ const COMMON_WORDS = new Set(
     ' ',
   ),
 );
-export function extractKeyTerms(q) {
+// La mayúscula de principio de frase no hace de un verbo o un pronombre un nombre propio («Estoy montando…», «Cuántas…»).
+// Formas enteras, no comienzos: «Debian», «Habitat», «Nvidia» o «Alibaba» también pueden abrir la frase.
+const SENTENCE_STARTERS =
+  /^(?:est(?:oy|[aá][ns]?|amos|aban?|[aá]bamos|uv[oe]|[eé]n?|os?)|acab(?:o|a|an|amos|é|ó|ar|aron)|teng(?:o|a|an|amos)|ten(?:emos|er|ed|[ií]an?|[ií]amos|iendo)|hab(?:[ií]an?|er|emos|[ií]amos|r[ií]a)|hemos|quer(?:emos|er|r[ií]an?|[ií]an?|[ií]amos)|quisiera|podr[ií]a(?:n|s|mos|is)?|podemos|pued[aeo]n?|puedes|deb(?:o|es?|emos|en|[ií]a|ían|er[ií]an?|er[ií]amos)|soy|somos|voy|vamos|van|cu[aá]nt[oa]s?|cu[aá]l(?:es)?|alg[uú]n(?:[oa]s?)?|desde|despu[eé]s|antes|ahora|ayer|hasta|sobre|seg[uú]n|entonces|tambi[eé]n|adem[aá]s|aunque|porque|mientras|todos?|todas?|nuestr[oa]s?|buen[oa]s|gracias|favor|ens[eé][ñn]a(?:me|nos|r)?|mu[eé]stra(?:me|nos)?|busc(?:o|a|ar|amos|ando)|crea|crear|hazme|ay[uú]da(?:me|nos|r)?|gu[ií]a(?:me|nos)?|lista|resum(?:e|en|ir|eme)|res[uú]meme|compar(?:a|ar|ativa)|expl[ií]c(?:a|ar|ame|anos)|persona|equipo)$/u;
+// Infinitivos y gerundios, con o sin pronombre («crearlo», «quedarme», «montando»): tampoco nombran un tema.
+const VERB_WITH_PRONOUN = /(?:[aeiáéí]r|[aá]ndo|i[eé]ndo|y[eé]ndo)(?:me|te|se|nos)?(?:lo|la|los|las|le|les)?$/u;
+const FINITE_VERB = /(?:[aei]mos|[^b]aban?|ían?|[aei]rian?|é|ó|í|aron|ieron|ando|iendo)$/;
+// «Despliego un…», «Olvidé la…»: un verbo lleva detrás el artículo; un producto, casi nunca.
+const BEFORE_ARTICLE = /^\s+(?:el|la|los|las|un|una|unos|unas|al|mi|que|me|nos)\s/i;
+/** Nombres propios de una pregunta. known(palabra): si ya sale en la documentación, la mayúscula inicial no dice nada. */
+export function extractKeyTerms(q, known = () => false) {
   const out = new Set();
-  for (const m of String(q).matchAll(
+  const text = String(q);
+  for (const m of text.matchAll(
     /(?:^|[\s(«"'¿¡])([A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:[A-Z][a-záéíóúñ]+)*)(?=$|[\s)»"'?!.,;:])/gu,
   )) {
     const t = m[1].toLowerCase();
+    const at = m.index + m[0].indexOf(m[1]);
+    const starts = /(?:^|[.?!¿¡:;\n])[\s(«"'¿¡]*$/.test(text.slice(0, at));
+    if (
+      starts &&
+      (SENTENCE_STARTERS.test(t) || FINITE_VERB.test(t) || BEFORE_ARTICLE.test(text.slice(at + t.length)) || known(t))
+    )
+      continue;
     if (t.length >= 5 && !COMMON_WORDS.has(t)) out.add(t);
   }
   return [...out];
 }
+/** Nombres propios de varias palabras cortas («Palo Alto»), que extractKeyTerms no ve por su longitud. */
+export const extractShortNames = q =>
+  [...String(q).matchAll(/(?<![\p{L}\d])[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,3}(?: [A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,3})+(?![\p{L}\d])/gu)]
+    .map(m => m[0].toLowerCase())
+    .filter(name => !name.split(' ').some(w => COMMON_WORDS.has(w)));
 // Partes de una pregunta con varios temas: «alta en AD, VPN y además la cola de impresión» → tres partes.
 const TOPIC_SPLIT = /[,;\n]|\s(?:y|e|además|ademas|también|tambien|luego|después|despues)\s/i;
 // Palabras de la petición, no del tema («dame los comandos de los dos trabajos»).
@@ -197,11 +244,28 @@ const META_SECTIONS = /^(registro de cambios|historial( de cambios)?|changelog|c
 const MAX_SECTION_CHARS = 1800; // una sección más larga se parte por párrafos…
 const MAX_CHUNK_CHARS = 1500; // …en trozos de este tamaño
 
+/** Un párrafo más largo que un trozo (una tabla de 300 filas) se parte por líneas; cada parte de una tabla repite la cabecera. */
+function splitLongParagraph(paragraph) {
+  if (paragraph.length <= MAX_SECTION_CHARS) return [paragraph];
+  const lines = paragraph.split('\n');
+  const header = /^\s*\|/.test(lines[0]) && /^[\s|:-]+$/.test(lines[1] ?? '') ? lines.splice(0, 2).join('\n') : '';
+  const parts = [];
+  let current = header;
+  for (const line of lines) {
+    if (current !== header && current.length + line.length > MAX_CHUNK_CHARS) {
+      parts.push(current);
+      current = header;
+    }
+    current += (current ? '\n' : '') + line;
+  }
+  return [...parts, current];
+}
+
 function splitLongSection(body) {
   if (body.length <= MAX_SECTION_CHARS) return [body];
   const parts = [];
   let current = '';
-  for (const paragraph of body.split('\n\n')) {
+  for (const paragraph of body.split('\n\n').flatMap(splitLongParagraph)) {
     if (current && current.length + paragraph.length > MAX_CHUNK_CHARS) {
       parts.push(current);
       current = '';
@@ -213,14 +277,14 @@ function splitLongSection(body) {
 }
 
 /**
- * Secciones {head, body, parent, section} de una página, en orden. Las vacías se omiten.
+ * Secciones {head, body, parent, section} de una página (o de su texto), en orden. Un título sin texto se omite si
+ * solo agrupa los subapartados que lo siguen; si no, es contenido («## VLAN 30: telefonía») y se conserva.
  * parent: título de la sección que la contiene (distingue «SW-07 › Reiniciar un puerto» de «SW-13 › Reiniciar un puerto»).
  * section: número de la sección; los trozos de una sección larga comparten número.
  */
+const pageText = page => String(page.markdown || htmlToText(page.html, {markHeadings: true})).replace(/\r/g, '');
 export function sectionsOf(page) {
-  const lines = String(page.markdown || htmlToText(page.html, {markHeadings: true}))
-    .replace(/\r/g, '')
-    .split('\n');
+  const lines = (typeof page === 'string' ? page : pageText(page)).split('\n');
   const headingMarks = [{i: -1, text: '', level: 0}, ...listHeadings(lines)];
   const open = []; // títulos abiertos por nivel
   return headingMarks.flatMap((t, n) => {
@@ -233,6 +297,9 @@ export function sectionsOf(page) {
       .join('\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
+    const next = headingMarks[n + 1];
+    if (!body && t.text && (t.level > 1 || n > 1) && !(next?.level > t.level))
+      return [{head: t.text, body: '', parent, section: n}];
     return body ? splitLongSection(body).map(b => ({head: t.text, body: b, parent, section: n})) : [];
   });
 }
@@ -245,13 +312,57 @@ const errorText = e => String(e?.message ?? e).slice(0, 200);
 const withTimeout = (signal, ms) => AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(ms)]);
 const byScore = (a, b) => b.s - a.s || a.x.n - b.x.n;
 
-/** Suma de frecuencias por raíz: campos = [[texto, peso], …]. */
-function termFrequencies(fields) {
+// Número de cada sección (x.n): orden de su página en el índice × SLOT + su posición en la página. Desempata como una
+// reconstrucción completa y mantiene ordenadas las listas, así que una página se quita o se pone en su sitio sin rehacer
+// las demás. Una página no llega a SLOT secciones: BookStack devuelve como mucho 8 MiB (max_response_bytes).
+const SLOT = 2 ** 24;
+/** Primera posición de la lista (ordenada por n) con n ≥ valor. */
+function lowerBound(list, n) {
+  let lo = 0,
+    hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (list[mid].n < n) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+/** Añade la sección x en su sitio de una lista ordenada por n (al reconstruir, al final). */
+function insertSorted(list, x) {
+  if (list.at(-1).n < x.n) list.push(x);
+  else list.splice(lowerBound(list, x.n), 0, x);
+}
+/** Inserta varias secciones seguidas en la posición at, por tandas: una página enorme no agota la pila de argumentos. */
+function insertBlock(list, at, items) {
+  for (let i = 0; i < items.length; i += 10000) list.splice(at + i, 0, ...items.slice(i, i + 10000));
+}
+// V8 guarda los trozos de 13 caracteres o más (de split, slice, trim…) como referencias a la cadena de la que salen: una
+// raíz larga o un título mantendrían en memoria la página entera (y plegada, al doble de bytes). Lo que se guarda en el
+// índice se copia aparte.
+const detach = s => (s.length >= 13 ? (' ' + s).slice(1) : s);
+const isIdentifierTerm = t => /[._-]/.test(t) && /[a-z]/.test(t) && /\d/.test(t);
+/**
+ * Tramos del texto en minúsculas que pueden contener un identificador de la pregunta (extractIdentifiers): solo
+ * letras y cifras ASCII con . _ : / -, y con alguna cifra o separador. Buscar un identificador aquí equivale a buscarlo
+ * en todo el texto en minúsculas: no lleva espacios y siempre tiene una cifra o un separador. Ocupa una fracción del texto.
+ */
+const identifierRuns = text =>
+  (
+    String(text)
+      .toLowerCase()
+      .match(/[a-z0-9._:/-]+/g) ?? []
+  )
+    .filter(r => /[\d._:/-]/.test(r))
+    .join(' ');
+
+/** Suma de frecuencias por raíz: campos = [[texto, peso], …]. intern: una sola copia de cada raíz (SectionIndex.intern). */
+function termFrequencies(fields, intern = t => t) {
   const tf = new Map();
   let len = 0;
   for (const [text, weight] of fields)
     for (const t of tokens(text)) {
-      tf.set(t, (tf.get(t) ?? 0) + weight);
+      const f = tf.get(t);
+      tf.set(f === undefined ? intern(t) : t, (f ?? 0) + weight);
       len += weight;
     }
   return {tf, len};
@@ -269,11 +380,20 @@ export class SectionIndex {
     this.books = new Map(); // id → nombre
     this.chapters = new Map(); // id → {name, book_id}
     this.ready = false;
+    this.unread = []; // páginas que no se han podido leer: no están en la búsqueda
     this.recentWrites = new Map(); // lo guardado por el asistente durante el refresco en curso: no se pisa con lecturas anteriores
     this.lexicalReady = new Promise(r => {
       this.markReady = r;
     });
+    this.strings = new Map(); // copia única de cada palabra y raíz del índice (intern)
     this.rebuildPostings();
+  }
+
+  /** Una sola copia de cada palabra o raíz para todo el índice, sin arrastrar el texto del que salió. */
+  intern(s) {
+    let v = this.strings.get(s);
+    if (v === undefined) this.strings.set((v = detach(s)), v);
+    return v;
   }
 
   // ── Ciclo de vida ──
@@ -306,11 +426,12 @@ export class SectionIndex {
   /** Lista completa de un tipo de elemento; null si hay más de max (no se acumula nada). */
   async listAll(path, max = Infinity) {
     const out = [];
-    for (let offset = 0; ; offset += 500) {
-      const d = await this.api.get(path, {count: 500, offset}, {background: true});
+    for (;;) {
+      // Se avanza por lo recibido: BookStack puede dar menos de 500 por petición (API_MAX_ITEM_COUNT).
+      const d = await this.api.get(path, {count: 500, offset: out.length}, {background: true});
       if ((d.total ?? 0) > max) return null;
       out.push(...(d.data ?? []));
-      if (offset + 500 >= (d.total ?? 0)) return out;
+      if (!d.data?.length || out.length >= (d.total ?? 0)) return out;
     }
   }
 
@@ -329,65 +450,236 @@ export class SectionIndex {
     const book = this.books.get(full.book_id) ?? '';
     const chapter_id = full.chapter_id || null;
     const chapter = this.chapterName(chapter_id);
-    const sections = sectionsOf(full).filter(
+    const text = pageText(full);
+    const sections = sectionsOf(text).filter(
       s => !this.config.index_skip_meta || !META_SECTIONS.test(stripHeadingMarkup(s.head)),
     );
+    // Una página sin texto (solo capturas, un adjunto o el título) también se tiene que encontrar, por su título.
+    if (!sections.length) sections.push({head: '', body: '', parent: '', section: 0});
+    const intern = t => this.intern(t);
     const chunks = sections.map((s, position) => ({
-      ...s,
+      head: detach(s.head), // el título sale de una línea de la página: sin copiarlo, retendría la página entera
+      body: s.body,
+      parent: detach(s.parent),
+      section: s.section,
       position,
-      ...termFrequencies([
-        [s.head, 2],
-        [s.parent, 1],
-        [s.body, 1],
-      ]),
+      ...termFrequencies(
+        [
+          [s.head, 2],
+          [s.parent, 1],
+          [s.body, 1],
+        ],
+        intern,
+      ),
       // Leve preferencia por secciones con código, tablas o pasos: suelen contener la respuesta.
       rich: s.body.length >= 150 && s.body.split('\n').some(isRichLine),
+      ids: undefined, // tramos que pueden contener un identificador (identifierRuns), al buscar el primero
     }));
     this.pages.set(full.id, {
       updated_at: full.updated_at,
       name: full.name,
+      slug: full.slug,
       book,
       book_id: full.book_id,
       chapter,
       chapter_id,
       chunks,
-      ...termFrequencies([
-        [full.name, 3],
-        [`${book} ${chapter}`, 1],
-      ]),
-      thin: chunks.reduce((n, c) => n + c.body.length, 0) < this.config.thin_page_chars,
-      words: new Set(
-        fold([full.name, ...chunks.flatMap(c => [c.head, c.body])].join(' '))
-          .split(/[^a-z0-9ñ]+/)
-          .filter(w => w.length >= 5),
+      ...termFrequencies(
+        [
+          [full.name, 3],
+          [`${book} ${chapter}`, 1],
+        ],
+        intern,
       ),
-      // Raíces de la página entera: para saber qué parte de una pregunta con varios temas no sale en ninguna.
-      stems: new Set([...tokens(full.name), ...chunks.flatMap(c => [...c.tf.keys()])]),
+      thin: chunks.reduce((n, c) => n + c.body.length, 0) < this.config.thin_page_chars,
+      // Palabras y raíces de la página entera, también de lo que no da resultados (títulos sin texto, «Registro de
+      // cambios»): de ellas sale qué parte de una pregunta no aparece en ninguna página. Listas sin repetidos, en el
+      // orden del texto; las búsquedas usan sus mapas globales (vocabulary y stemPages).
+      words: Array.from(
+        new Set(
+          fold([full.name, book, chapter, text].join(' '))
+            .split(/[^a-z0-9ñ]+/)
+            .filter(w => w.length >= 5),
+        ),
+        intern,
+      ),
+      stems: Array.from(new Set(tokens(`${full.name} ${book} ${chapter} ${text}`)), intern),
+      ids: undefined,
+      entries: undefined, // sus secciones en el índice (addToIndex)
+      seq: undefined, // su orden en el índice
     });
   }
 
-  /** Índice invertido raíz → secciones que la contienen, y longitudes medias. Solo se rehace si algo cambió. */
+  /** Otras páginas que contienen alguno de estos textos tal cual (órdenes que una propuesta quita de su página). */
+  pagesWith(texts, exceptId) {
+    if (!texts?.length) return []; // sin órdenes quitadas no hay nada que buscar: no se recorre la wiki entera
+    const flat = s => s.replace(/\s+/g, ' ');
+    const wanted = texts.slice(0, 50).map(t => [t, flat(t)]);
+    const out = [];
+    for (const [id, p] of this.pages) {
+      if (id === exceptId) continue;
+      const body = flat(p.chunks.map(c => c.body).join('\n'));
+      const found = wanted.filter(([, f]) => body.includes(f)).map(([t]) => t);
+      if (found.length) out.push({id, nombre: p.name, libro: p.book, textos: found});
+    }
+    return out;
+  }
+
+  /**
+   * Estructuras globales rehechas desde cero con todas las páginas: índice invertido raíz → secciones que la contienen,
+   * longitudes medias, identificadores y vocabulario. Se usa al cargar la wiki y si se vacía; después, cada página que
+   * cambia se quita y se vuelve a poner sola (syncPage), con el mismo resultado que rehacerlo todo.
+   */
   rebuildPostings() {
-    this.allChunks = [];
-    this.postings = new Map();
-    let totalPag = 0,
-      totalSec = 0;
-    for (const [id, p] of this.pages)
-      for (const c of p.chunks) {
-        const x = {id, p, c, n: this.allChunks.length};
-        this.allChunks.push(x);
-        totalPag += p.len;
-        totalSec += c.len;
-        const record = t => {
-          const l = this.postings.get(t);
-          if (l) l.push(x);
-          else this.postings.set(t, [x]);
-        };
-        for (const t of c.tf.keys()) record(t);
-        for (const t of p.tf.keys()) if (!c.tf.has(t)) record(t);
+    this.indexed = new Map(); // id → página tal como está en las estructuras globales, en el orden de this.pages
+    this.allChunks = []; // todas las secciones, ordenadas por n
+    this.postings = new Map(); // raíz → secciones que la contienen, ordenadas por n
+    this.identifiers = new Map(); // forma compacta → identificador («sw07» → «sw-07»)
+    this.idCandidates = new Map(); // forma compacta → identificadores que la comparten (casi siempre uno)
+    this.vocabulary = new Map(); // palabra → páginas que la contienen
+    this.stemPages = new Map(); // raíz → páginas que la contienen (en cualquier parte del texto)
+    this.totalPag = 0; // sumas de longitudes (enteros): las medias salen exactas también tras cambios sueltos
+    this.totalSec = 0;
+    this.lastSeq = -1;
+    for (const [id, p] of this.pages) this.addToIndex(id, p, ++this.lastSeq);
+    this.updateAverages();
+    // Solo quedan las copias de palabras y raíces que sigue usando alguna página.
+    const live = new Map();
+    for (const m of [this.postings, this.vocabulary, this.stemPages]) for (const s of m.keys()) live.set(s, s);
+    this.strings = live;
+  }
+
+  updateAverages() {
+    this.avgPageLength = this.totalPag / this.allChunks.length || 1;
+    this.avgSectionLength = this.totalSec / this.allChunks.length || 1;
+  }
+
+  /** Pone una página en las estructuras globales con el orden seq (las demás no se tocan). */
+  addToIndex(id, p, seq) {
+    p.seq = seq;
+    p.entries = p.chunks.map((c, position) => ({id, p, c, n: seq * SLOT + position}));
+    this.indexed.set(id, p);
+    const at = lowerBound(this.allChunks, seq * SLOT);
+    if (at === this.allChunks.length) for (const x of p.entries) this.allChunks.push(x);
+    else insertBlock(this.allChunks, at, p.entries);
+    // Cada sección va en las listas de sus raíces y de las de la página (título, libro, capítulo).
+    const record = (t, x) => {
+      const list = this.postings.get(t);
+      if (!list) {
+        this.postings.set(t, [x]);
+        this.noteIdentifier(t, true);
+        return;
       }
-    this.avgPageLength = totalPag / this.allChunks.length || 1;
-    this.avgSectionLength = totalSec / this.allChunks.length || 1;
+      insertSorted(list, x);
+      if (list[0] === x) this.noteIdentifier(t); // puede cambiar qué identificador aparece antes
+    };
+    for (const x of p.entries) {
+      for (const t of x.c.tf.keys()) record(t, x);
+      for (const t of p.tf.keys()) if (!x.c.tf.has(t)) record(t, x);
+      this.totalPag += p.len;
+      this.totalSec += x.c.len;
+    }
+    for (const w of p.words) this.vocabulary.set(w, (this.vocabulary.get(w) ?? 0) + 1);
+    for (const s of p.stems) {
+      const list = this.stemPages.get(s);
+      if (list) list.push(p);
+      else this.stemPages.set(s, [p]);
+    }
+  }
+
+  /** Quita una página de las estructuras globales: solo sus secciones, raíces y palabras. */
+  removeFromIndex(p) {
+    const first = p.seq * SLOT;
+    this.allChunks.splice(lowerBound(this.allChunks, first), p.entries.length);
+    const terms = new Set(p.tf.keys());
+    for (const c of p.chunks) for (const t of c.tf.keys()) terms.add(t);
+    for (const t of terms) {
+      const list = this.postings.get(t);
+      const from = lowerBound(list, first);
+      let to = from;
+      while (to < list.length && list[to].p === p) to++;
+      if (to - from === list.length) {
+        this.postings.delete(t);
+        this.noteIdentifier(t, false);
+        this.forget(t);
+      } else {
+        list.splice(from, to - from);
+        if (from === 0) this.noteIdentifier(t);
+      }
+    }
+    this.totalPag -= p.len * p.entries.length;
+    for (const c of p.chunks) this.totalSec -= c.len;
+    for (const w of p.words) {
+      const n = this.vocabulary.get(w) - 1;
+      if (n) this.vocabulary.set(w, n);
+      else {
+        this.vocabulary.delete(w);
+        this.forget(w);
+      }
+    }
+    for (const s of p.stems) {
+      const list = this.stemPages.get(s);
+      const i = list?.indexOf(p) ?? -1;
+      if (i < 0) continue;
+      if (list.length === 1) {
+        this.stemPages.delete(s);
+        this.forget(s);
+      } else {
+        list[i] = list.at(-1);
+        list.pop();
+      }
+    }
+  }
+
+  /** Olvida la copia de una palabra o raíz que ya no usa ninguna página. */
+  forget(s) {
+    if (!this.postings.has(s) && !this.vocabulary.has(s) && !this.stemPages.has(s)) this.strings.delete(s);
+  }
+
+  /**
+   * Lleva a las estructuras globales lo que hay ahora en this.pages para esa página (nueva, cambiada o quitada).
+   * keepsSlot: la página ya estaba en this.pages, así que conserva su orden; si no, va la última, como en this.pages.
+   */
+  syncPage(id, keepsSlot = true) {
+    const old = this.indexed.get(id);
+    if (old) this.removeFromIndex(old);
+    const p = this.pages.get(id);
+    if (!p || !old || !keepsSlot) this.indexed.delete(id);
+    if (p) this.addToIndex(id, p, old && keepsSlot ? old.seq : ++this.lastSeq);
+    this.updateAverages();
+  }
+
+  /**
+   * Identificadores con separadores, para corregir los que se escriben sin ellos («sw07» → «sw-07»). Si varios comparten
+   * la forma compacta, vale el que aparece antes en el índice, igual que al reconstruirlo. present: true si la raíz acaba
+   * de entrar en el índice, false si acaba de salir, undefined si solo han cambiado sus secciones.
+   */
+  noteIdentifier(t, present) {
+    if (!isIdentifierTerm(t)) return;
+    const key = compact(t);
+    const group = this.idCandidates.get(key) ?? [];
+    if (present === true) group.push(t);
+    else if (present === false) {
+      if (group.includes(t)) group.splice(group.indexOf(t), 1);
+    } else if (group.length < 2) return;
+    if (!group.length) {
+      this.idCandidates.delete(key);
+      this.identifiers.delete(key);
+      return;
+    }
+    this.idCandidates.set(key, group);
+    this.identifiers.set(key, group.length === 1 ? group[0] : this.firstRecorded(group));
+  }
+
+  /** De varias raíces, la que entró antes en el índice: por su primera sección y, en ella, por el orden de sus raíces. */
+  firstRecorded(terms) {
+    const order = t => {
+      const x = this.postings.get(t)[0];
+      const own = [...x.c.tf.keys()].indexOf(t);
+      const rest = [...x.p.tf.keys()].filter(k => !x.c.tf.has(k)).indexOf(t);
+      return [x.n, own >= 0 ? own : x.c.tf.size + rest];
+    };
+    return terms.map(t => [t, order(t)]).sort(([, a], [, b]) => a[0] - b[0] || a[1] - b[1])[0][0];
   }
 
   /** Tras guardar un capítulo. Las páginas que ya lo usaban se releen en el siguiente refresco. */
@@ -399,13 +691,19 @@ export class SectionIndex {
   }
 
   /** Tras guardar una página: se encuentra en el acto, sin esperar al refresco. */
+  removePage(id) {
+    if (!this.ready || !this.pages.delete(id)) return;
+    this.syncPage(id);
+  }
+
   upsertPage(full) {
     if (!full?.id) return;
     if (this.busy) this.recentWrites.set(`p${full.id}`, () => this.indexPage(full));
     if (!this.ready) return; // el primer indexado la incorporará al terminar
+    const existed = this.pages.has(full.id);
     if (full.draft || full.template) this.pages.delete(full.id);
     else this.indexPage(full);
-    this.rebuildPostings();
+    this.syncPage(full.id, existed);
     if (this.hasEmbeddings && !this.busy)
       this.embedMissing().catch(e => this.log({event: 'index_embed_error', message: errorText(e)}));
   }
@@ -436,11 +734,18 @@ export class SectionIndex {
   async reloadPage(id) {
     try {
       const page = await this.api.get(`pages/${id}`, {}, {background: true});
-      if (!this.recentWrites.has(`p${id}`)) this.indexPage(page); // si se guardó mientras se leía, vale lo guardado
+      // Si se guardó mientras se leía, vale lo guardado. Con el índice ya cargado, la página entra en el acto.
+      if (!this.recentWrites.has(`p${id}`)) {
+        const existed = this.pages.has(id);
+        this.indexPage(page);
+        if (this.ready) this.syncPage(id, existed);
+      }
       return true;
     } catch (e) {
       if (isRevoked(e)) throw e;
-      if (e?.code === 'NOT_FOUND') this.pages.delete(id);
+      if (e?.code === 'NOT_FOUND') {
+        if (this.pages.delete(id) && this.ready) this.syncPage(id);
+      } else this.pageError = errorText(e);
       return false; // fallo puntual: se conserva la versión anterior y se reintenta en el siguiente refresco
     }
   }
@@ -455,22 +760,34 @@ export class SectionIndex {
       if (!all) {
         // Demasiado grande para tenerlo en memoria: se deja de listar, se vacía y se usa el buscador de BookStack.
         if (this.ready || this.pages.size) this.clearAll('TOO_LARGE');
+        this.tooLarge = true;
         this.log({event: 'index_too_large', max});
         return;
       }
+      this.tooLarge = false;
       const listed = all.filter(p => !p.draft && !p.template);
       await this.loadNames();
       const visibleIds = new Set(listed.map(p => p.id));
       const removed = [...this.pages.keys()].filter(id => !visibleIds.has(id) && !this.recentWrites.has(`p${id}`));
-      for (const id of removed) this.pages.delete(id);
-      const changed = listed.filter(p => this.hasChanged(p));
-      let failed = 0;
-      for (let i = 0; i < changed.length; i += 8) {
-        const ok = await Promise.all(changed.slice(i, i + 8).map(p => this.reloadPage(p.id)));
-        failed += ok.filter(x => !x).length;
+      for (const id of removed) {
+        this.pages.delete(id);
+        if (this.ready) this.syncPage(id);
       }
-      if (!this.ready) for (const [k, restore] of this.recentWrites) if (k[0] === 'p') restore();
-      if (changed.length || removed.length || this.recentWrites.size) this.rebuildPostings();
+      const changed = listed.filter(p => this.hasChanged(p));
+      const failed = [];
+      this.pageError = undefined;
+      for (let i = 0; i < changed.length && !this.stopped; i += 8) {
+        const batch = changed.slice(i, i + 8);
+        const ok = await Promise.all(batch.map(p => this.reloadPage(p.id)));
+        failed.push(...batch.filter((_, k) => !ok[k]).map(p => p.id));
+      }
+      if (this.stopped) return;
+      this.unread = failed.filter(id => visibleIds.has(id) && !this.pages.has(id));
+      // Primer indexado: todo de una vez. Después, cada página cambiada o quitada ya se ha llevado al índice ella sola.
+      if (!this.ready) {
+        for (const [k, restore] of this.recentWrites) if (k[0] === 'p') restore();
+        this.rebuildPostings();
+      }
       this.ready = true;
       this.markReady();
       if (changed.length || removed.length) {
@@ -480,7 +797,7 @@ export class SectionIndex {
           sections: this.allChunks.length,
           changed: changed.length,
           ...(removed.length ? {removed: removed.length} : {}),
-          ...(failed ? {failed: failed} : {}),
+          ...(failed.length ? {failed: failed.length, failed_pages: failed.slice(0, 20), error: this.pageError} : {}),
           ms: Date.now() - t0,
         });
       }
@@ -522,7 +839,8 @@ export class SectionIndex {
   /** POST JSON a un servidor auxiliar (embeddings o rerank), sin seguir redirecciones. */
   async postJson(url, apiKey, body, signal, timeoutMs) {
     aborted(signal);
-    const r = await fetch(url, {
+    this.auxFetch ??= auxiliaryFetch(this.config);
+    const r = await this.auxFetch(url, {
       method: 'POST',
       redirect: 'error',
       headers: {'Content-Type': 'application/json', ...(apiKey ? {Authorization: `Bearer ${apiKey}`} : {})},
@@ -627,7 +945,14 @@ export class SectionIndex {
   }
 
   /** Calcula los vectores que falten (primero de la caché). Devuelve cuántos ha calculado. */
-  async embedMissing() {
+  embedMissing() {
+    // De una en una: dos a la vez pedirían los mismos vectores y pisarían la caché.
+    const turn = (this.embedding ?? Promise.resolve()).then(() => this.embedPending());
+    this.embedding = turn.catch(() => {});
+    return turn;
+  }
+
+  async embedPending() {
     if (!this.cache) this.loadCache();
     const keyOf = new Map(this.allChunks.map(x => [x, this.cacheKey(this.docText(x))]));
     for (const [x, k] of keyOf) x.c.vec ??= this.cache.get(k);
@@ -651,11 +976,45 @@ export class SectionIndex {
     return missing.length;
   }
 
+  /** Palabras de la pregunta que no están en ninguna página y lo más parecido que sí: [{buscado, encontrado}]. */
+  corrections(query) {
+    const out = [];
+    for (const w of new Set(fold(query).match(/[a-z0-9ñ]+(?:[._-][a-z0-9ñ]+)*/g) ?? [])) {
+      if (out.length >= MAX_CORRECTED) break;
+      const t = stem(w);
+      if (STOP.has(w) || this.postings.has(t) || synonyms(t).length) continue;
+      let found;
+      if (/\d/.test(w)) found = this.identifiers.get(compact(w));
+      else if (w.length >= MIN_TYPO_LENGTH) found = this.closestWord(w);
+      if (found) out.push({buscado: w, encontrado: found});
+    }
+    return out;
+  }
+
+  /** La palabra de la documentación a una errata de distancia que sale en más páginas; a igualdad, la que sale antes. */
+  closestWord(w) {
+    let best = 0,
+      found = [];
+    for (const [v, n] of this.vocabulary) {
+      if (n < best || !isTypoOf(w, v)) continue;
+      if (n > best) [best, found] = [n, [v]];
+      else found.push(v);
+    }
+    if (found.length < 2) return found[0];
+    // «Antes»: en el orden de las páginas y, dentro de cada una, en el de su texto (el orden en que se reconstruye).
+    const wanted = new Set(found);
+    for (const p of this.indexed.values()) for (const v of p.words) if (wanted.has(v)) return v;
+    return found[0];
+  }
+
   // ── Búsqueda ── Cada lista contiene {x: sección, s: puntos}, de mayor a menor.
   lexical(query, book_id) {
     const termWeights = new Map(tokens(query).map(t => [t, 1]));
     for (const t of [...termWeights.keys()])
       for (const s of synonyms(t)) if (!termWeights.has(s)) termWeights.set(s, 0.5);
+    const plain = ` ${fold(query).replace(/[^a-z0-9ñ]+/g, ' ')} `;
+    for (const {phrase, stems} of SYNONYM_PHRASES)
+      if (plain.includes(phrase)) for (const s of stems) if (!termWeights.has(s)) termWeights.set(s, 0.5);
     const scores = new Map();
     for (const [t, weight] of termWeights) {
       const postings = this.postings.get(t);
@@ -690,6 +1049,7 @@ export class SectionIndex {
   /** Espera un máximo de index_wait_ms a que el índice léxico esté listo. */
   async waitUntilReady(signal) {
     if (this.ready) return true;
+    if (this.tooLarge) return false; // no va a estarlo: esperar solo retrasaría cada búsqueda
     let release;
     const timeLimit = new Promise(r => {
       release = r;
@@ -721,9 +1081,24 @@ export class SectionIndex {
     if (!ids.length || !scale) return;
     for (const x of this.allChunks) {
       if (book_id && x.p.book_id !== book_id) continue;
-      x.lowercased ??= [x.p.name, x.p.chapter, x.c.head, x.c.body].join('\n').toLowerCase();
-      const n = ids.filter(id => x.lowercased.includes(id)).length;
+      // Igual que localizarlos en el título, capítulo y sección en minúsculas, sin guardar una copia de todo el texto.
+      x.p.ids ??= identifierRuns(`${x.p.name}\n${x.p.chapter}`);
+      x.c.ids ??= identifierRuns(`${x.c.head}\n${x.c.body}`);
+      const n = ids.filter(id => x.p.ids.includes(id) || x.c.ids.includes(id)).length;
       if (n) addScore(x, (scale * n) / ids.length);
+    }
+  }
+
+  /** Quien escribe el título de una página busca esa página: entera la sube la primera; dentro de una frase, unos puestos. */
+  boostTitles(query, book_id, scale, addScore) {
+    const asked = new Set(tokens(query));
+    for (const p of this.indexed.values()) {
+      if (book_id && p.book_id !== book_id) continue;
+      p.titleStems ??= [...new Set(tokens(p.name))];
+      const n = p.titleStems.length;
+      if (!n || !p.titleStems.every(t => asked.has(t))) continue;
+      const boost = n === asked.size ? scale : n >= 2 ? scale * 0.15 : 0;
+      if (boost) p.entries.forEach(x => addScore(x, boost));
     }
   }
 
@@ -734,9 +1109,16 @@ export class SectionIndex {
       out = [];
     for (const x of ranked) {
       if (out.length >= limit) break;
-      // Otro trozo de una sección ya elegida: se une a ella en su orden, sin ocupar otro hueco.
-      const same = out.find(o => o.id === x.id && o.c.section === x.c.section);
+      // Otro trozo de una sección ya elegida: si caben juntos, se une a ella en su orden, sin ocupar otro hueco. Si no
+      // caben va aparte: unidos se recortarían, y lo recortado podría ser justo el trozo que responde.
+      const same = out.find(
+        o =>
+          o.id === x.id &&
+          o.c.section === x.c.section &&
+          o.c.body.length + x.c.body.length + 2 <= this.config.section_chars,
+      );
       if (same) {
+        same.pieces++;
         same.c = {
           ...same.c,
           body: [same.c, x.c]
@@ -751,7 +1133,35 @@ export class SectionIndex {
       if (n >= (!out.length || x.id === out[0].id ? first_page_cap : per_page_cap)) continue;
       perPage.set(x.id, n + 1);
       const next = context_neighbor && x.c.body.length < 400 && x.p.chunks[x.c.position + 1];
-      out.push({...x, ...(next ? {neighbor: {head: next.head, body: next.body.slice(0, 700)}} : {})});
+      out.push({...x, pieces: 1, ...(next ? {neighbor: next} : {})});
+    }
+    return out;
+  }
+
+  /**
+   * Secciones de cada página que se quedan fuera (por el máximo por página o de resultados) y contienen las mismas
+   * palabras de la pregunta, o sus sinónimos, que la mejor de las enseñadas: sin saber que existen, el modelo daría por
+   * completa una lista que no lo es. Si la pregunta solo coincide con el título, cuentan todas las de la página.
+   */
+  hiddenSections(query, results) {
+    const {per_page_cap, first_page_cap} = this.config;
+    const has = (c, t) => c.tf.has(t) || synonyms(t).some(y => c.tf.has(y));
+    const asked = [...new Set(tokens(query))].filter(t => !REQUEST_WORDS.has(t));
+    const hits = r => asked.filter(t => has(r.c, t));
+    // Las que llegaron a su máximo y las que mejor encajan: de las que comparten una palabra suelta, el aviso sería ruido.
+    const best = Math.max(0, ...results.map(r => hits(r).length));
+    const out = new Map();
+    for (const id of new Set(results.map(r => r.id))) {
+      const shown = results.filter(r => r.id === id);
+      const matched = shown.map(hits).sort((a, b) => b.length - a.length)[0];
+      const capped = shown.length >= (id === results[0].id ? first_page_cap : per_page_cap);
+      if (matched.length < best && !capped) continue;
+      if (!matched.length && !asked.some(t => has(shown[0].p, t))) continue;
+      const seen = new Set(shown.map(r => r.c.section));
+      const rest = new Set(
+        shown[0].p.chunks.filter(c => !seen.has(c.section) && matched.every(t => has(c, t))).map(c => c.section),
+      );
+      if (rest.size) out.set(id, rest.size);
     }
     return out;
   }
@@ -760,6 +1170,9 @@ export class SectionIndex {
     aborted(signal);
     if (!(await this.waitUntilReady(signal))) return {semantic: false, results: [], notReady: true};
     const {fusion_k: k, semantic_weight, exact_boost, thin_page_penalty} = this.config;
+    const asked = query;
+    const corrected = this.corrections(query);
+    if (corrected.length) query = `${query} ${corrected.map(c => c.encontrado).join(' ')}`;
 
     // 1) Dos listas (palabras y significado) fusionadas por posición.
     const semanticHits = await this.trySemantic(query, book_id, signal);
@@ -775,6 +1188,7 @@ export class SectionIndex {
 
     // 2) Ajustes: identificadores exactos y páginas casi vacías.
     this.boostIdentifiers(query, book_id, ((exact_boost || (semantic ? 0 : 1.5)) * weight) / k, addScore);
+    this.boostTitles(asked, book_id, 1.5 / k, addScore);
     let ranked = [...scores]
       .map(([x, s]) => ({x, s}))
       .sort(byScore)
@@ -791,16 +1205,106 @@ export class SectionIndex {
         this.log({event: 'rerank_error', message: errorText(e)});
       }
     }
-    const pages = [...this.pages.values()];
-    const uncoveredTerms = extractKeyTerms(query).filter(t => !pages.some(p => p.words.has(fold(t))));
+    const uncoveredTerms = [
+      ...extractKeyTerms(asked, w => this.appears(stem(fold(w)))).filter(
+        t => !corrected.some(c => c.buscado === fold(t)) && !this.vocabulary.has(fold(t)),
+      ),
+      ...extractShortNames(asked).filter(name => !this.pageWithAll(tokens(name))),
+    ];
+    const results = this.selectResults(ranked, limit);
     return {
       semantic,
       reranked,
-      results: this.selectResults(ranked, limit),
+      results,
+      hidden: this.hiddenSections(query, results),
       uncoveredTerms,
-      uncoveredTopics: this.uncoveredTopics(query),
-      topicCount: topicsOf(query).length,
+      uncoveredTopics: this.uncoveredTopics(asked, corrected),
+      uncoveredIdentifiers: this.uncoveredIdentifiers(asked, corrected),
+      absentWords: this.absentWords(asked, corrected),
+      topicWords: text =>
+        this.absentWords(text, corrected).filter(w => {
+          const t = w.toLowerCase();
+          return !SENTENCE_STARTERS.test(t) && !VERB_WITH_PRONOUN.test(t);
+        }),
+      topicCount: topicsOf(asked).length,
+      // ¿Sale en la documentación algo más de lo que se pregunta, aparte de las palabras que faltan?
+      restDocumented: (absent, isName) => this.restDocumented(asked, absent, isName),
+      unread: this.unread,
+      corrected,
     };
+  }
+
+  /**
+   * Equipos y tickets de la pregunta («SRV-99», «CHG1234») que no salen en ninguna página: sin decirlo, el modelo daría
+   * los datos del equipo más parecido.
+   */
+  uncoveredIdentifiers(query, corrected) {
+    const ids =
+      String(query).match(/(?<![\p{L}\d._/-])(?:\p{L}+(?:[-_][\p{L}\d]+)*[-_]\d+|[A-Z]{2,}\d{4,})(?![\p{L}\d_/-])/gu) ??
+      [];
+    return [...new Set(ids)].filter(id => !this.appears(fold(id), corrected));
+  }
+
+  /**
+   * ¿Sale esta raíz en alguna página? También dentro de otra palabra («micro» en Microsoft, «keepalive» en PersistentKeepalive)
+   * o corregida de una errata: decir que no aparece algo que sí está es peor que no avisar.
+   */
+  appears(stemmed, corrected = []) {
+    if (corrected.some(c => stem(c.buscado) === stemmed)) return true;
+    const same = [stemmed, compact(stemmed), ...synonyms(stemmed)]; // «SW-07» también es «SW07»
+    if (same.some(t => this.stemPages.has(t))) return true;
+    if (stemmed.length >= 5) for (const w of this.vocabulary.keys()) if (w.includes(stemmed)) return true;
+    return false;
+  }
+
+  /** ¿Hay alguna página que contenga todas estas raíces? */
+  pageWithAll(stems) {
+    if (!stems.length) return this.indexed.size > 0;
+    const lists = stems.map(t => this.stemPages.get(t));
+    if (lists.some(l => !l)) return false;
+    lists.sort((a, b) => a.length - b.length);
+    const others = lists.slice(1).map(l => new Set(l));
+    return lists[0].some(p => others.every(s => s.has(p)));
+  }
+
+  /** ¿Hay alguna página con más de un tercio de estas raíces, contando sus sinónimos? */
+  pageWithThirdOf(stems) {
+    const hits = new Map();
+    for (const t of stems)
+      for (const p of new Set([t, ...synonyms(t)].flatMap(y => this.stemPages.get(y) ?? [])))
+        hits.set(p, (hits.get(p) ?? 0) + 1);
+    for (const n of hits.values()) if (n > stems.length / 3) return true;
+    return false;
+  }
+
+  /**
+   * ¿Aparece alguna otra cosa de las que nombra la pregunta, aparte de lo que falta? Si falta un nombre propio («backup
+   * con Commvault»), la pregunta va de él: solo cuentan otro nombre propio, una sigla, un identificador u otro tema.
+   * Si falta una palabra corriente («no contesta»), cuenta cualquier sustantivo.
+   */
+  restDocumented(query, absentWords, isName) {
+    const absent = new Set(absentWords.flatMap(w => tokens(w)));
+    const acronyms = String(query).match(/(?<![\p{L}\d._-])[A-ZÁÉÍÓÚÑ]{2,}(?![\p{L}\d._-])/gu) ?? [];
+    const topics = topicsOf(query).filter(x => !isName || !x.stems.some(t => absent.has(t)));
+    return [...extractKeyTerms(query, () => true), ...extractIdentifiers(query), ...acronyms]
+      .map(w => stem(fold(w)))
+      .concat(topics.flatMap(x => x.nouns))
+      .some(t => !absent.has(t) && !REQUEST_WORDS.has(t) && this.appears(t));
+  }
+
+  /** Raíces de los sustantivos del texto que no salen en ninguna página. */
+  unknownStems(text) {
+    return topicsOf(text)
+      .flatMap(x => x.nouns)
+      .filter(n => !this.appears(n));
+  }
+
+  /** Las palabras de la pregunta, tal como se escribieron, que no salen en ninguna página. */
+  absentWords(query, corrected = []) {
+    return [...new Set(String(query).match(/\p{L}[\p{L}\d-]*/gu) ?? [])].filter(w => {
+      const nouns = topicsOf(w).flatMap(x => x.nouns);
+      return nouns.length && nouns.every(n => !this.appears(n, corrected));
+    });
   }
 
   /**
@@ -809,26 +1313,14 @@ export class SectionIndex {
    * El umbral es conservador: avisar de algo que sí está documentado es peor que no avisar.
    * Así el modelo responde lo que sí está y dice qué parte no está documentada, en vez de rellenarla con lo más parecido.
    */
-  /** Raíces de los sustantivos del texto que no salen en ninguna página. */
-  unknownStems(text) {
-    const pages = [...this.pages.values()];
-    return topicsOf(text)
-      .flatMap(x => x.nouns)
-      .filter(n => !pages.some(p => p.stems.has(n) || synonyms(n).some(y => p.stems.has(y))));
-  }
-
-  uncoveredTopics(query) {
+  uncoveredTopics(query, corrected = []) {
     const parts = topicsOf(query);
     // Una búsqueda de un solo tema solo se juzga si es corta (palabras clave): en una frase larga, contar palabras engaña.
     if (parts.length === 1 && parts[0].stems.length > MAX_SINGLE_TOPIC_STEMS) return [];
-    const pages = [...this.pages.values()];
-    const has = (p, t) => p.stems.has(t) || synonyms(t).some(y => p.stems.has(y));
     return parts
       .filter(
         ({stems, nouns}) =>
-          stems.length >= 2 &&
-          nouns.some(n => !pages.some(p => has(p, n))) &&
-          !pages.some(p => stems.filter(t => has(p, t)).length > stems.length / 3),
+          stems.length >= 2 && nouns.some(n => !this.appears(n, corrected)) && !this.pageWithThirdOf(stems),
       )
       .map(x => x.text);
   }

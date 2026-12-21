@@ -1,16 +1,20 @@
 // Cliente de la API de BookStack: rutas permitidas, límites, cancelación y errores sin datos internos.
 import fs from 'node:fs';
+import {rootCertificates} from 'node:tls';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {fetch as secureFetch, Agent, ProxyAgent} from 'undici';
+import {fetch as secureFetch, Agent, FormData, ProxyAgent} from 'undici';
 import {AppError, aborted} from './errors.mjs';
 
 // Lista cerrada de rutas de lectura. `image-gallery/url/data` queda fuera a propósito: en BookStack v26.09
 // devuelve imágenes de páginas que el token no puede ver (comprobado en el laboratorio).
 const READ_ROUTES =
   /^(?:(?:books|chapters|pages|shelves)(?:\/[1-9]\d*(?:\/export\/(?:markdown|plaintext|html))?)?|search(?:\/book\/[1-9]\d*)?|image-gallery(?:\/[1-9]\d*(?:\/data)?)?)$/;
-// Escritura: solo crear o actualizar páginas y capítulos. Nunca DELETE ni otras rutas.
-// Crear: páginas, capítulos, libros y estantes. Actualizar: páginas, capítulos y estantes (para colocar un libro nuevo).
-const WRITE_ROUTES = {POST: /^(?:pages|chapters|books|shelves)$/, PUT: /^(?:pages|chapters|shelves)\/[1-9]\d*$/};
+// Escritura: crear o actualizar páginas/capítulos/libros/estantes/capturas. DELETE solo páginas y solo si allow_delete=true.
+const WRITE_ROUTES = {
+  POST: /^(?:pages|chapters|books|shelves|image-gallery)$/,
+  PUT: /^(?:pages|chapters|shelves)\/[1-9]\d*$/,
+  DELETE: /^pages\/[1-9]\d*$/,
+};
 
 const ERROR_CODES = {
   401: 'UNAUTHENTICATED',
@@ -133,6 +137,13 @@ function createDispatcher({bookstack_ca_file, proxy_url, proxy_authorization}) {
   });
 }
 
+/** Para embeddings y reordenación: con CA propia, se acepta además de las públicas (pueden estar dentro o fuera). */
+export function auxiliaryFetch({bookstack_ca_file}) {
+  if (!bookstack_ca_file) return (...args) => fetch(...args);
+  const dispatcher = new Agent({connect: {ca: [...rootCertificates, fs.readFileSync(bookstack_ca_file, 'utf8')]}});
+  return (url, options) => secureFetch(url, {...options, dispatcher});
+}
+
 /** Lee el cuerpo cortando en cuanto supera el máximo, aunque Content-Length falte o mienta. */
 export async function readBody(response, maxBytes, signal, what = 'BookStack') {
   const tooLarge = () => new AppError('RESPONSE_TOO_LARGE', `Respuesta de ${what} demasiado grande.`);
@@ -206,17 +217,33 @@ export class BookStackApi {
     return {deadline, signal: signal ? AbortSignal.any([signal, deadline]) : deadline};
   }
 
+  /** Sube una captura a la galería, asociada a una página. Devuelve la ficha de la imagen, con su url. */
+  async uploadImage({page_id, name, data, type}, options) {
+    const form = new FormData();
+    form.set('type', 'gallery');
+    form.set('uploaded_to', String(page_id));
+    form.set('name', name);
+    form.set('image', new Blob([data], {type}), `captura.${type.slice(6).replace('jpeg', 'jpg')}`);
+    return this.send('POST', 'image-gallery', form, options);
+  }
+
   /** Escritura. Nunca se reintenta sola: repetir un POST podría duplicar contenido. */
   async send(method, path, body, options = {}) {
+    if (method === 'DELETE' && !this.config.allow_delete)
+      throw new AppError('ROUTE', 'El borrado de páginas está desactivado en este servidor MCP.');
     if (!WRITE_ROUTES[method]?.test(path)) throw new AppError('ROUTE', 'Ruta de escritura no permitida.');
     const {signal} = this.withDeadline(options.signal, this.config.request_budget_ms);
     return this.limiter.run(async () => {
       let status, ok, text;
       try {
+        const hasBody = body !== null && body !== undefined;
         const response = await this.fetch(new URL(`${this.config.base_url}/api/${path}`), {
           method,
-          headers: {...this.headers('application/json'), 'Content-Type': 'application/json'},
-          body: JSON.stringify(body),
+          headers: {
+            ...this.headers('application/json'),
+            ...(hasBody && !(body instanceof FormData) ? {'Content-Type': 'application/json'} : {}),
+          },
+          ...(hasBody ? {body: body instanceof FormData ? body : JSON.stringify(body)} : {}),
           redirect: 'error',
           signal,
         });
@@ -229,7 +256,7 @@ export class BookStackApi {
         );
       }
       if (!ok) throw new AppError(errorCodeFor(status), `BookStack rechazó la escritura (HTTP ${status}).`);
-      return parseJson(text);
+      return text.trim() ? parseJson(text) : {};
     }, signal);
   }
 
@@ -243,6 +270,7 @@ export class BookStackApi {
     const {deadline, signal} = options.background
       ? {deadline: {}, signal: options.signal}
       : this.withDeadline(options.signal, this.config.request_budget_ms);
+    const start = Date.now();
     try {
       for (let attempt = 0; ; attempt++) {
         const r = await this.limiter.run(() => this.fetchOnce(url, options, signal), signal, options.background);
@@ -251,7 +279,15 @@ export class BookStackApi {
         if (!isTransient || attempt >= this.config.max_retries) {
           throw new AppError(errorCodeFor(r.status), `BookStack rechazó la consulta (HTTP ${r.status}).`, isTransient);
         }
-        await sleep(retryDelay(r.retryAfter, attempt), undefined, {signal, ref: !options.background});
+        const delay = retryDelay(r.retryAfter, attempt);
+        // BookStack suele pedir que se espere hasta el minuto siguiente: si no cabe en el plazo, se dice ya.
+        if (!options.background && Date.now() - start + delay >= this.config.request_budget_ms)
+          throw new AppError(
+            errorCodeFor(r.status),
+            `BookStack rechazó la consulta (HTTP ${r.status}) y pide esperar ${Math.ceil(delay / 1000)} s antes de repetirla.`,
+            true,
+          );
+        await sleep(delay, undefined, {signal, ref: !options.background});
       }
     } catch (error) {
       if (options.signal?.aborted) throw new AppError('CANCELLED', 'Operación cancelada.');

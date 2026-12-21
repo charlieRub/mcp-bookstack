@@ -1,3 +1,4 @@
+import {Attachments} from './attachments.mjs';
 import {AppError, aborted} from './errors.mjs';
 
 /** Propuestas pendientes y anuladas. En los modos de red se comparte entre peticiones (cada una crea su servidor MCP). */
@@ -30,7 +31,13 @@ export function createProposalStore() {
       });
     },
     queues,
+    attachments: new Attachments(), // capturas adjuntas en el chat, pendientes de subir
+    undo: new Map(), // página → cómo estaba antes del último cambio guardado por el asistente
     searchMisses: new Map(), // «persona|chat» → búsquedas seguidas sin cobertura (ver countMisses)
+    correctionHints: new Map(), // «persona|chat|mensaje|página» → ya se le ha dicho que pierde la propuesta anterior
+    attachmentHints: new Map(), // «persona|chat|mensaje» → ya se le ha dicho que use las capturas del chat
+    proposalRepeats: new Map(), // «persona|mensaje|página» → propuestas seguidas para lo mismo
+    seenResults: new Map(), // «persona|mensaje» → secciones ya enseñadas y búsquedas seguidas sin nada nuevo
     knownGaps: new Map(), // «persona|mensaje» → raíces de las partes de la pregunta ya comprobadas sin documentar
   };
 }
@@ -61,7 +68,7 @@ export const sameConversation = (a, b) =>
  * así un cambio que toca dos páginas deja las dos propuestas vivas y se confirman juntas.
  */
 export const targetOf = p => {
-  if (p.kind === 'update') return `pagina:${p.page_id}`;
+  if (p.kind === 'update' || p.kind === 'delete_page') return `pagina:${p.page_id}`;
   if (p.kind === 'update_chapter') return `capitulo:${p.chapter_id}`;
   const prefix = p.kind === 'create_book' ? 'libro-nuevo:' : p.kind === 'create_shelf' ? 'estante-nuevo:' : '';
   return `nueva:${prefix}${String(p.name ?? '')

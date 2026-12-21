@@ -6,7 +6,7 @@ import http from 'node:http';
 import {timingSafeEqual, createHash} from 'node:crypto';
 import {z} from 'zod';
 import {AppError, writeLog} from './errors.mjs';
-import {createMcpHttpHandler, deny, checkRequest} from './mcp-handler.mjs';
+import {createMcpHttpHandler, deny, checkRequest, logRejection} from './mcp-handler.mjs';
 
 const schema = z
   .object({
@@ -64,11 +64,16 @@ export function startHttpBearer(config, input, {audit = writeLog} = {}) {
       res.writeHead(200, {'Content-Type': 'text/plain'});
       return res.end('ok');
     }
-    if (!isAuthorized(req)) return deny(res, 401, 'Token Bearer ausente o incorrecto.');
-    const rejection = checkRequest(req, hosts);
-    if (rejection) return deny(res, ...rejection);
+    const isAttachment = req.url === '/adjuntos';
+    const rejection = isAuthorized(req)
+      ? checkRequest(req, hosts, isAttachment ? {path: '/adjuntos', type: /^image\/(?:png|jpeg)$/i} : {})
+      : [401, 'Token Bearer ausente o incorrecto.'];
+    if (rejection) {
+      logRejection(audit, req, rejection);
+      return deny(res, ...rejection);
+    }
     // Open WebUI puede reenviar quién pregunta (ENABLE_FORWARD_USER_INFO_HEADERS); server.mjs lo anota en la auditoría.
-    void mcpHandler.handle(req, res);
+    void (isAttachment ? mcpHandler.receiveAttachment(req, res) : mcpHandler.handle(req, res));
   });
   server.maxConnections = o.max_connections;
   server.maxHeadersCount = 40;

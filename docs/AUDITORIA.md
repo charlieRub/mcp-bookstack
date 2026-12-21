@@ -17,6 +17,8 @@ cli.mjs              arranque y --config
             │    └─ images.mjs        capturas
             └─ write.mjs         proponer → confirmar → aplicar
                  ├─ proposal-store.mjs  propuestas pendientes y bloqueos
+                 ├─ attachments.mjs     capturas adjuntas en el chat
+                 ├─ clean-image.mjs     comprueba y rehace cada captura
                  ├─ markdown-edit.mjs   operaciones sobre el texto
                  └─ secrets.mjs         detector de secretos
 bookstack-api.mjs    única salida hacia BookStack
@@ -29,15 +31,21 @@ Orden de lectura recomendado: `bookstack-api.mjs`, `write.mjs` (desde `class Wri
 
 | Control | Código | Test |
 |---|---|---|
-| Solo se llama a rutas de una lista cerrada; no existe DELETE | `bookstack-api.mjs` · `READ_ROUTES`, `WRITE_ROUTES` | `write.test` «solo permite crear y actualizar» |
+| Solo se llama a rutas de una lista cerrada; DELETE solo sobre `pages/:id` si `BOOKSTACK_ALLOW_DELETE=true` (apagado por defecto; envía a la papelera) | `bookstack-api.mjs` · `READ_ROUTES`, `WRITE_ROUTES` | `write.test`, `auditoria.test` |
 | TLS 1.3 verificado, sin redirecciones; no se puede desactivar | `bookstack-api.mjs` · `createDispatcher`; `config.mjs` · `loadConfig` | `tls.test`, `config.test` |
 | Escritura apagada por defecto y limitada a libros concretos | `write.mjs` · `allowed` (al proponer y al aplicar) | `write.test` «Solo escribe en libros permitidos» |
+| Solo lo usan las personas de la lista; solo escriben las autorizadas | `config.mjs` · `inList`; `server.mjs` · `operation`, `wtool` | `http-bearer.test` «Quién puede usarlo» |
+| Con `require_form`, nada se guarda sin aceptar el formulario | `server.mjs` · `wtool` (`FORM_REQUIRED`) | `http-bearer.test` «Quién puede usarlo» |
+| De una captura solo se guarda la imagen: PNG o JPEG comprobados y rehechos, sin metadatos ni datos añadidos | `clean-image.mjs` | `attachments.test` «Limpieza» |
+| Las capturas del chat son de una persona y un chat, y solo se suben al aceptar | `attachments.mjs`; `mcp-handler.mjs` · `receiveAttachment`; `write.mjs` · `uploadImages` | `attachments.test`, `http-bearer.test` «/adjuntos» |
 | Nada se guarda sin propuesta y confirmación | `write.mjs` · `apply`, `applyChanges` | `write.test` «propone sin escribir» |
 | La confirmación llega en un mensaje posterior a la propuesta (Open WebUI) | `write.mjs` · `confirmable` (`NOT_CONFIRMED`) | `write.test` «en el mismo mensaje se rechaza», «Dos páginas» |
 | Cada propuesta es de una persona; sin identidad no se escribe | `server.mjs` · `wtool`; `write.mjs` · `getLiveProposal` | `write.test` «Dos páginas: … ni propuestas de otra persona» |
 | No se pisan cambios ajenos, ni con varias personas a la vez | `write.mjs` · `checkFresh` (`STALE`); `proposal-store.mjs` · `lockKeysOf`, `runExclusive` | `write.test` «No pisa cambios ajenos», `concurrency.test`, `test:stress` |
 | Las escrituras no se reintentan; si hay duda, se dice | `write.mjs` · `sendWrite` (`UNCERTAIN`) | `write.test` «si no se sabe si se guardó» |
 | No se vacían páginas, ni se pierden filas, ni se rompen bloques de código | `markdown-edit.mjs` · `analyzeChange`; `write.mjs` · `checkCodeBlocks` | `write.test` «vacía la página», «perdiendo filas» |
+| No se guarda código que se ejecute en el navegador (`<script>`, `on…=`, `javascript:`), salvo como ejemplo | `write.mjs` · `checkActiveHtml`; `text.mjs` · `activeHtml` | `write.test` «Contenido activo» |
+| Cerrar el formulario de confirmación no guarda nada ni se cuenta como un rechazo | `server.mjs` · `apply_change` | `http-bearer.test` «Formulario de confirmación» |
 | No se guardan secretos | `secrets.mjs` · `findSecret` | `write.test` «Bloquea secretos», «ningún formato habitual esquiva el detector» |
 | Token Bearer comparado en tiempo constante; `Host` y `Origin` comprobados | `http-bearer.mjs` (`timingSafeEqual`); `mcp-handler.mjs` · `checkRequest` | `http-bearer.test` |
 | Si el token se revoca, el índice se vacía | `search-index.mjs` · `clearAll` | `search-index.test` «vacía memoria» |
