@@ -21,6 +21,7 @@ import {
   describeChange,
   brokenSteps,
   lostSections,
+  mapHtmlImages,
   mapImages,
   mergeTags,
   normalizeLineBreaks,
@@ -78,7 +79,7 @@ const ATTACHMENT = /^adjunto:([1-9]\d{0,2})$/i;
 
 /** Pone la dirección de cada captura subida; las que no se han podido subir quedan marcadas como pendientes. */
 const placeUploads = p =>
-  mapImages(p.markdown, ({alt, src}) => {
+  (p.isHtml ? mapHtmlImages : mapImages)(p.markdown, ({alt, src}) => {
     const n = Number(ATTACHMENT.exec(src)?.[1]);
     if (!p.uploads.some(x => x.n === n)) return undefined;
     const url = p.uploaded?.get(n);
@@ -331,7 +332,8 @@ export class WriteService {
     const now = Date.now(),
       id = randomUUID(),
       fingerprint = createHash('sha256')
-        .update(JSON.stringify({...p, mensaje: undefined}))
+        // Una captura cuenta por su huella: escribir sus megas en JSON pararía el servidor.
+        .update(JSON.stringify({...p, mensaje: undefined, uploads: p.uploads?.map(({data, ...x}) => x)}))
         .digest('hex');
     for (const [k, v] of this.pending)
       if (sameConversation(v, p) && v.fingerprint === fingerprint && v.expires >= now) {
@@ -1111,7 +1113,7 @@ export class WriteService {
   }
 
   proposeChapter(
-    {book_id, book_name, chapter_id, name, description, tags, summary, ticket},
+    {book_id, book_name, chapter_id, name, description, tags, summary, ticket, aviso_persona},
     signal,
     owner = null,
     origin = {},
@@ -1125,7 +1127,8 @@ export class WriteService {
       const cleanName = cleanChapter(name);
       if (!cleanName || cleanName.length < 2)
         throw new AppError('INVALID', 'Indica un nombre válido para el capítulo.');
-      this.checkText([cleanName, description ?? '', summary ?? '', tagsText(tags)].join('\n'));
+      this.checkText([cleanName, description ?? '', summary ?? '', tagsText(tags), aviso_persona ?? ''].join('\n'));
+      const detalle = personNote(aviso_persona);
       if (chapter_id) {
         const ch = await this.api.get(`chapters/${chapter_id}`, {}, {signal});
         if (book_id && ch.book_id !== book_id)
@@ -1144,6 +1147,7 @@ export class WriteService {
           description: description ?? ch.description ?? '',
           tags: newTags,
           summary: cut(summary || 'Actualización de capítulo', 170),
+          detalle,
         });
         return {
           aplicado: false,
@@ -1186,6 +1190,7 @@ export class WriteService {
         description: description ?? '',
         tags: tags ? mergeTags([], tags) : [],
         summary: cut(summary || 'Capítulo creado vía asistente', 170),
+        detalle,
       });
       return {
         aplicado: false,
@@ -1271,7 +1276,7 @@ export class WriteService {
 
   /** Libro nuevo, y su estante si también es nuevo. */
   proposeBook(
-    {name, description, tags, shelf_id, shelf_name, create_shelf, summary, ticket},
+    {name, description, tags, shelf_id, shelf_name, create_shelf, summary, ticket, aviso_persona},
     signal,
     owner = null,
     origin = {},
@@ -1281,7 +1286,9 @@ export class WriteService {
       const tk = this.checkTicket(ticket);
       const cleanName = cleanBook(name);
       if (!cleanName || cleanName.length < 2) throw new AppError('INVALID', 'Indica un nombre válido para el libro.');
-      this.checkText([cleanName, description ?? '', summary ?? '', tagsText(tags), shelf_name ?? ''].join('\n'));
+      this.checkText(
+        [cleanName, description ?? '', summary ?? '', tagsText(tags), shelf_name ?? '', aviso_persona ?? ''].join('\n'),
+      );
       const shelf = await this.resolveShelf({shelf_id, shelf_name, create_shelf}, signal);
       const similar = await this.checkNewBookName(cleanName, shelf, signal);
       const id = this.store({
@@ -1294,6 +1301,7 @@ export class WriteService {
         tags: tags ? mergeTags([], tags) : [],
         ...(shelf ?? {}),
         summary: cut(summary || 'Libro creado vía asistente', 170),
+        detalle: personNote(aviso_persona),
       });
       return {
         aplicado: false,
@@ -1322,7 +1330,7 @@ export class WriteService {
   }
 
   /** Estante nuevo (solo con BOOKSTACK_WRITE_ALL). */
-  proposeShelf({name, description, tags, summary, ticket}, signal, owner = null, origin = {}) {
+  proposeShelf({name, description, tags, summary, ticket, aviso_persona}, signal, owner = null, origin = {}) {
     return this.withRollbackOnError({owner, ...origin, target: targetOf({kind: 'create_shelf', name})}, async () => {
       this.checkEnabled();
       if (!this.config.write_all)
@@ -1333,7 +1341,7 @@ export class WriteService {
       const tk = this.checkTicket(ticket);
       const cleanName = cleanHeading(name);
       if (!cleanName || cleanName.length < 2) throw new AppError('INVALID', 'Indica un nombre válido para el estante.');
-      this.checkText([cleanName, description ?? '', summary ?? '', tagsText(tags)].join('\n'));
+      this.checkText([cleanName, description ?? '', summary ?? '', tagsText(tags), aviso_persona ?? ''].join('\n'));
       const {shelves} = await this.structure.load(signal);
       const dup = shelves.find(x => fold(x.name) === fold(cleanName));
       if (dup) throw new AppError('DUPLICATE', `Ya existe el estante «${dup.name}» (id ${dup.id}).`);
@@ -1347,6 +1355,7 @@ export class WriteService {
         description: description ?? '',
         tags: tags ? mergeTags([], tags) : [],
         summary: cut(summary || 'Estante creado vía asistente', 170),
+        detalle: personNote(aviso_persona),
       });
       return {
         aplicado: false,
@@ -1391,6 +1400,8 @@ export class WriteService {
   ) {
     return this.withRollbackOnError({owner, ...origin, target: targetOf({kind: 'create', name})}, async () => {
       this.checkEnabled();
+      name = String(name ?? '').trim();
+      if (!name) throw new AppError('INVALID', 'Indica el título de la página nueva.');
       markdown = normalizeLineBreaks(markdown);
       // Libro nuevo (y estante, si hace falta): todo se crea al aplicar, en una sola propuesta.
       let newBook = null;
@@ -1799,10 +1810,20 @@ export class WriteService {
               if (!done.length) throw e;
               throw new AppError(
                 'PARTIAL',
-                `Se han guardado ${done.length} de ${ids.length} cambios (${done.map(d => d.change_id).join(', ')}). El cambio ${id} no se ha guardado: ${e.message}`,
+                `Se han guardado ${done.length} de ${ids.length} cambios (${done.map(d => d.change_id).join(', ')}). ${
+                  // Sin respuesta de BookStack no se puede afirmar que no se guardó: repetirlo podría duplicarlo.
+                  e.code === 'UNCERTAIN' ? `El cambio ${id} está sin confirmar` : `El cambio ${id} no se ha guardado`
+                }: ${e.message}${i + 1 < ids.length ? ` Sin intentar: ${ids.slice(i + 1).join(', ')}.` : ''}`,
               );
             }
           }
+          if (this.config.write_dry_run)
+            return {
+              aplicado: false,
+              modo_prueba: true,
+              cambios: done,
+              mensaje: `Modo prueba: ninguno de los ${ids.length} cambios se ha escrito.`,
+            };
           return {aplicado: true, cambios: done, mensaje: `Guardados los ${ids.length} cambios.`};
         },
         signal,

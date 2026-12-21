@@ -225,13 +225,22 @@ export class WikiService {
       extractImages(page.html, this.config.base_url, this.config.public_url),
       this.config.public_url || this.config.base_url,
     );
-    const mdSource = page.markdown || (format === 'markdown' && !/^\s*</.test(content) ? content : null);
+    // Sin los títulos que estén dentro de un comentario HTML: no se ven en la página.
+    const mdSource =
+      sanitizeForModel(page.markdown) || (format === 'markdown' && !/^\s*</.test(content) ? content : null);
     const headingsFromMarkdown = mdSource ? listHeadings(mdSource.replace(/\r/g, '').split('\n')).map(t => t.text) : [];
     const headingsFromHtml = () =>
       htmlHeadings(page.html)
         .map(h => h.text)
         .filter(Boolean);
-    const allHeadings = headingsFromMarkdown.length ? headingsFromMarkdown : headingsFromHtml();
+    // Página del editor visual: valen los títulos de su HTML. La exportación es una conversión y puede dejar líneas
+    // de un bloque de código («# comentario») sin cercar, que no son títulos.
+    const visualHeadings = sanitizeForModel(page.markdown) ? [] : headingsFromHtml();
+    const allHeadings = visualHeadings.length
+      ? visualHeadings
+      : headingsFromMarkdown.length
+        ? headingsFromMarkdown
+        : headingsFromHtml();
     const headings = allHeadings.slice(0, MAX_LISTED_HEADINGS);
     const allRelated = this.relatedPages(page, mdSource ?? content);
     const related = allRelated.slice(0, MAX_RELATED);
@@ -458,8 +467,8 @@ export class WikiService {
         ? {
             seccion_siguiente: neighbor.head,
             texto_siguiente:
-              sanitizeForModel(neighbor.body.slice(0, MAX_NEIGHBOR)) +
-              (neighbor.body.length > MAX_NEIGHBOR ? '… (sigue en la página)' : ''),
+              cut(sanitizeForModel(neighbor.body), MAX_NEIGHBOR) +
+              (Array.from(neighbor.body).length > MAX_NEIGHBOR ? '… (sigue en la página)' : ''),
           }
         : {}),
       // Una vez por página, en su última sección enseñada.
@@ -604,7 +613,7 @@ export class WikiService {
           if (r.type !== 'page' || !terms.length) return;
           try {
             const pg = await this.api.get(`pages/${r.id}`, {}, {signal});
-            const lines = matchingLines(pg.markdown || htmlToText(pg.html), terms);
+            const lines = matchingLines(sanitizeForModel(pg.markdown || htmlToText(pg.html)), terms);
             if (lines.length) r.lineas = lines;
           } catch (e) {
             if (signal?.aborted) throw e;

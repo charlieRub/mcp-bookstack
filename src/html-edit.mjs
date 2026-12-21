@@ -12,7 +12,16 @@ import {
   stripRepeatedHeading,
   tableRowsIn,
 } from './markdown-edit.mjs';
-import {blankCode, decodeHtml, foldTitle as fold, htmlToLine, htmlToText, parseHeading} from './text.mjs';
+import {
+  activeHtml,
+  blankCode,
+  decodeHtml,
+  foldTitle as fold,
+  headingSpans,
+  htmlToLine,
+  htmlToText,
+  parseHeading,
+} from './text.mjs';
 
 export const escHtml = s =>
   String(s ?? '')
@@ -22,30 +31,41 @@ export const escHtml = s =>
     .replace(/"/g, '&quot;');
 
 const safeUrl = u => (/^(?:https?:\/\/|adjunto:\d+$|\/uploads\/)/i.test(String(u).trim()) ? String(u).trim() : '');
+// Un enlace puede ser además interno de la wiki (/books/…), a un apartado (#…) o un correo.
+const safeLink = u => safeUrl(u) || (/^(?:\/(?![/\\])|#|mailto:)/i.test(u) ? u : '');
+// `código` con una comilla invertida o varias («`` a`b ``»): se cierra con las mismas que lo abren.
+const CODE_SPAN = /(?<!`)(`{1,10})(?!`)([^\n]{0,500}?[^`\n])\1(?!`)/g;
+// ![alt](url) y [texto](url), con título opcional y paréntesis dentro de la dirección; o una dirección entre <…>.
+const LINK =
+  /(!)?\[([^[\]\n]{0,300})\]\(<?((?:[^()\s\n<>]|\([^()\s\n<>]{0,200}\)){1,1000})>?(?:\s{1,5}(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'))?\s{0,5}\)|<(https?:\/\/[^\s<>]{1,1000})>/g;
 
 /** Convierte Markdown en línea a HTML limpio y escapado (sin permitir etiquetas ni esquemas activos). */
 export function inlineMdToHtml(text) {
   const src = String(text ?? '');
   // Separar tramos de código inline (`...`) para no formatear dentro de ellos.
-  return src
-    .split(/(`[^`\n]{1,500}`)/g)
-    .map((part, i) => {
-      if (i % 2 === 1) return `<code>${escHtml(part.slice(1, -1))}</code>`;
-      // Imágenes ![alt](url) y enlaces [texto](url)
-      let out = '';
-      let pos = 0;
-      const re = /(!)?\[([^[\]\n]{0,300})\]\(([^()\s\n]{1,1000})\)/g;
-      for (const m of part.matchAll(re)) {
-        out += formatInlinePlain(part.slice(pos, m.index));
-        const url = safeUrl(m[3]);
-        if (m[1] && url) out += `<img src="${escHtml(url)}" alt="${escHtml(m[2])}">`;
-        else if (!m[1] && url) out += `<a href="${escHtml(url)}">${formatInlinePlain(m[2])}</a>`;
-        else out += formatInlinePlain(m[0]);
-        pos = m.index + m[0].length;
-      }
-      return out + formatInlinePlain(part.slice(pos));
-    })
-    .join('');
+  let out = '';
+  let pos = 0;
+  for (const m of src.matchAll(CODE_SPAN)) {
+    out += linksToHtml(src.slice(pos, m.index));
+    const code = m[1].length > 1 && /^ .*\S.* $/.test(m[2]) ? m[2].slice(1, -1) : m[2];
+    out += `<code>${escHtml(code)}</code>`;
+    pos = m.index + m[0].length;
+  }
+  return out + linksToHtml(src.slice(pos));
+}
+
+function linksToHtml(part) {
+  let out = '';
+  let pos = 0;
+  for (const m of part.matchAll(LINK)) {
+    out += formatInlinePlain(part.slice(pos, m.index));
+    const url = m[1] ? safeUrl(m[3]) : safeLink(m[3] ?? m[4]);
+    if (m[1] && url) out += `<img src="${escHtml(url)}" alt="${escHtml(m[2])}">`;
+    else if (!m[1] && url) out += `<a href="${escHtml(url)}">${formatInlinePlain(m[2] ?? m[4])}</a>`;
+    else out += formatInlinePlain(m[0]);
+    pos = m.index + m[0].length;
+  }
+  return out + formatInlinePlain(part.slice(pos));
 }
 
 function formatInlinePlain(s) {
@@ -168,20 +188,13 @@ export function mdToHtml(md) {
 }
 
 /** Lista de encabezados HTML <h1>..<h6> con sus posiciones exactas en el string. */
-export function htmlHeadings(html) {
-  const out = [];
-  const re = /<h([1-6])\b[^<>]{0,500}>([\s\S]{0,500}?)<\/h\1>/gi;
-  for (const m of blankCode(html).matchAll(re)) {
-    out.push({
-      level: Number(m[1]),
-      text: htmlToLine(m[2]),
-      start: m.index,
-      openEnd: m.index + m[0].length,
-      raw: m[0],
-    });
-  }
-  return out;
-}
+export const htmlHeadings = html =>
+  headingSpans(blankCode(html)).map(({level, start, end, inner}) => ({
+    level,
+    text: htmlToLine(inner),
+    start,
+    openEnd: end,
+  }));
 
 /** Localiza una sección en HTML por su título (hasta el siguiente encabezado del mismo nivel o superior, o Registro de cambios). */
 export function htmlSection(html, heading, first = false) {
@@ -283,7 +296,10 @@ export const htmlOutline = html =>
     .join('\n');
 
 // ---------------------------------------------------------------- Buscar y sustituir texto
-const ACTIVE_HTML = /<(?:script|iframe|object|embed|style|form|base|meta)\b|\bon[a-z]+\s*=|javascript:/i;
+const ACTIVE_HTML =
+  /<(?:script|iframe|object|embed|style|form|base|meta)\b|<[a-z][^<>]*[\s/"']on[a-z]+\s*=|javascript:/i;
+// También con la dirección escrita en entidades («java&#115;cript:») o entre comillas invertidas, que en HTML no son código.
+const isActive = text => ACTIVE_HTML.test(text) || activeHtml([text.replace(/`|\r?\n/g, ' ')]).length > 0;
 // Un <usuario> o un <ip> de un comando de ejemplo no es HTML: se escapa para que se vea.
 const REAL_TAG =
   /<\/?(?:a|abbr|b|blockquote|br|caption|cite|code|col|colgroup|del|details|div|em|embed|figcaption|figure|form|h[1-6]|hr|i|iframe|img|input|ins|kbd|li|mark|meta|base|object|ol|p|pre|s|script|small|span|strong|style|sub|summary|sup|svg|table|tbody|td|tfoot|th|thead|tr|u|ul|video)(?:\s[^<>]*)?\/?>/i;
@@ -414,13 +430,14 @@ function replaceText(src, op, preview) {
       `No se encuentra «${op.find.slice(0, 120)}» en el HTML de la página. Lee la página con read_page(format="html") o usa append_to_section / add_section para añadir contenido sin tocar el HTML existente.`,
     );
   const isHtml = spans[0].raw || (!spans[0].code && !spans[0].attribute && REAL_TAG.test(text));
-  if ((isHtml || spans.some(x => x.attribute)) && ACTIVE_HTML.test(text))
+  if ((isHtml || spans.some(x => x.attribute)) && isActive(text))
     throw new AppError('INVALID', 'El reemplazo contiene HTML activo no permitido.');
   const newHtml = ({raw, code, attribute, escaped}) => {
     if (raw || (isHtml && !attribute)) return text;
     const plain = escaped ? decodeHtml(text) : text;
     // En el código y en los atributos, «**» o «_» son texto: no se les da formato.
-    return code || attribute ? escHtml(plain) : multilineToHtml(plain);
+    if (attribute) return escHtml(plain).replace(/'/g, '&#39;'); // el atributo puede ir entre comillas simples
+    return code ? escHtml(plain) : multilineToHtml(plain);
   };
   let html = src;
   for (const x of [...spans].sort((a, b) => b.start - a.start))

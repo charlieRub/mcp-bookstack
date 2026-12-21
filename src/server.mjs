@@ -11,7 +11,7 @@ import {
   inputResponse,
 } from '@modelcontextprotocol/server';
 import {z} from 'zod';
-import {BookStackApi} from './bookstack-api.mjs';
+import {BookStackApi, Limiter} from './bookstack-api.mjs';
 import {WikiService} from './service.mjs';
 import {WriteService} from './write.mjs';
 import {WikiStructure} from './structure.mjs';
@@ -39,19 +39,9 @@ const FORM_STATE_KEY = randomBytes(32);
 const usedFormNonces = new Map();
 
 // Semáforo global para get_image: limita descargas simultáneas de hasta 8 MiB (evita picos de heap con varias peticiones a la vez).
+// Quien termina cede su plaza a la siguiente, y una petición cancelada o sin plazo sale de la cola en el acto.
 const MAX_CONCURRENT_IMAGES = 4;
-let activeImages = 0;
-const imageQueue = [];
-async function withImageSlot(fn) {
-  if (activeImages >= MAX_CONCURRENT_IMAGES) await new Promise(r => imageQueue.push(r));
-  activeImages++;
-  try {
-    return await fn();
-  } finally {
-    activeImages--;
-    imageQueue.shift()?.();
-  }
-}
+const imageSlots = new Limiter(MAX_CONCURRENT_IMAGES, Infinity);
 
 // Títulos legibles para los clientes (Open WebUI los muestra en la lista de herramientas).
 const TOOL_TITLES = {
@@ -77,7 +67,7 @@ const UNCERTAIN_RESULTS = ['UNCERTAIN', 'PARTIAL'];
 /** Deja claro al modelo que no se guardó nada, salvo que no sea seguro afirmarlo. */
 function markNotSaved(envelope, name) {
   const {code, message} = envelope.error;
-  envelope.aplicado = code === 'UNCERTAIN' ? 'desconocido' : false;
+  envelope.aplicado = {UNCERTAIN: 'desconocido', PARTIAL: 'en parte'}[code] ?? false;
   if (UNCERTAIN_RESULTS.includes(code)) return;
   envelope.error = {
     ...envelope.error,
@@ -406,6 +396,8 @@ export function createServer(
             .filter(Boolean),
         ),
       ];
+      if (!ids.length || !ids.every(Number.isSafeInteger))
+        throw new AppError('INVALID', 'El ID de una página es un número mayor que 0: usa los que devuelve search.');
       if (ids.length > 4)
         throw new AppError('TOO_MANY_PAGES', `Se pueden leer hasta 4 páginas por llamada y has pedido ${ids.length}.`);
       if (ids.length > 1 && a.offset)
@@ -463,7 +455,7 @@ export function createServer(
         })
         .strict(),
       async (args, signal, _ctx, attachments) => {
-        const {meta, data, mimeType} = await withImageSlot(() => service.image(args, signal));
+        const {meta, data, mimeType} = await imageSlots.run(() => service.image(args, signal), signal);
         attachments.push({type: 'image', data: data.toString('base64'), mimeType});
         return {
           ...meta,
@@ -876,13 +868,21 @@ export function createServer(
               shelf_name: a.shelf_name,
               create_shelf: a.create_shelf,
               summary: a.summary,
+              aviso_persona: a.aviso_persona,
               ticket,
             },
             ...requester,
           );
         if (kind === 'shelf')
           return writer.proposeShelf(
-            {name: a.name, description: a.description, tags: a.tags, summary: a.summary, ticket},
+            {
+              name: a.name,
+              description: a.description,
+              tags: a.tags,
+              summary: a.summary,
+              aviso_persona: a.aviso_persona,
+              ticket,
+            },
             ...requester,
           );
         const t = ticket ?? a.tags?.ticket;

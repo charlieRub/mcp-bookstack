@@ -234,9 +234,15 @@ export const normalizeLineBreaks = t => {
     .map((line, i) => {
       if (inCode[i])
         return /^\s*(```|~~~)/.test(line) ? line : line.replace(/(^|[\s(])[\u2014\u2013](?=[a-zA-Z0-9])/g, '$1--');
-      return line
-        .replace(/`[^`\n]+`/g, seg => seg.replace(/([\s`(])[\u2014\u2013](?=[a-zA-Z0-9])/g, '$1--'))
-        .replace(/(^|[\s(])[\u2014\u2013](?=[a-z0-9]+(?:-[a-z0-9]+|=))/gi, '$1--');
+      return (
+        line
+          .replace(/`[^`\n]+`/g, seg => seg.replace(/([\s`(])[\u2014\u2013](?=[a-zA-Z0-9])/g, '$1--'))
+          // Una raya que se cierra más adelante («el equipo —web-01— está…») es un inciso, no una opción.
+          .replace(
+            /(^|[\s(])[\u2014\u2013](?=[a-z0-9]+(?:-[a-z0-9]+|=))(?![^\u2014\u2013\n]{1,300}(?<=[^\s(])[\u2014\u2013](?=$|[\s.,;:)?!]))/gi,
+            '$1--',
+          )
+      );
     })
     .join('\n');
 };
@@ -275,6 +281,10 @@ export function mapImages(markdown, fn) {
     )
     .join('\n');
 }
+
+/** Lo mismo en el HTML del editor visual, donde una comilla invertida es texto y no abre código. */
+export const mapHtmlImages = (html, fn) =>
+  String(html ?? '').replace(/<img\b[^<>]*>/gi, tag => fn({alt: imgAttr(tag, 'alt'), src: imgAttr(tag, 'src')}) ?? tag);
 
 // ---------------------------------------------------------------- Markdown por secciones
 const QUOTES = {'«': '»', '"': '"', "'": "'", '`': '`', '“': '”'};
@@ -447,11 +457,11 @@ export function applyOp(lines, op, internal = false) {
     const at = text.slice(0, pos).split('\n').length - 1;
     // En una fila, la cabecera dice qué es cada dato: una clave bajo «Contraseña» no lleva la etiqueta al lado.
     let top = at;
-    while (top > 0 && isTableLine(out[top]) && !isSeparator(out[top])) top--;
+    while (top > 0 && out[top].includes('|') && !isSeparator(out[top])) top--; // también sin tuberías exteriores
     const header = top > 0 && top < at && isSeparator(out[top]) ? out[top - 1] : null;
     return {
       lines: out,
-      ...(header ? {filas: [header, out[at]]} : {}),
+      ...(header ? {filas: [header, out[at]].map(l => row(columns(l)))} : {}),
       antes: excerpt(lines, at, at + op.find.split('\n').length),
       despues: excerpt(out, at, at + String(op.replace ?? '').split('\n').length),
     };

@@ -16,12 +16,19 @@ export const READ_TOOLS = [
 ];
 
 // Tipos: cada uno sabe validar (zod) y leer su valor desde el texto de una variable de entorno.
-const number = (min, max, def) => ({zod: z.number().min(min).max(max), def, parse: Number, limits: `${min}–${max}`});
+const number = (min, max, def) => ({
+  zod: z.number().min(min).max(max),
+  def,
+  parse: Number,
+  trim: true,
+  limits: `${min}–${max}`,
+});
 const integer = (min, max, def) => ({...number(min, max, def), zod: z.number().int().min(min).max(max)});
 const boolean = def => ({
   zod: z.boolean(),
   def,
   parse: v => ({true: true, false: false})[v.toLowerCase()] ?? v,
+  trim: true,
   limits: 'true / false',
 });
 const text = (max, def) => ({zod: z.string().max(max), def, parse: v => v, limits: `hasta ${max} caracteres`});
@@ -472,7 +479,9 @@ export function loadConfig(env = process.env) {
   }
   const values = env.BOOKSTACK_CONFIG_FILE ? readConfigFile(env.BOOKSTACK_CONFIG_FILE) : {};
   for (const [key, [variable, optionType]] of Object.entries(OPTIONS)) {
-    const v = variable && env[variable];
+    let v = variable && env[variable];
+    // Un número o un sí/no con espacios alrededor (o solo espacios) en el .env: « » no es 0.
+    if (v && optionType.trim) v = v.trim();
     if (v || (v === '' && optionType.allowEmpty)) values[key] = optionType.parse(v);
   }
   if (env.BOOKSTACK_BASE_URL) values.base_url = env.BOOKSTACK_BASE_URL; // nombre anterior, aún admitido

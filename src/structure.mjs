@@ -5,7 +5,7 @@
  * parecidas. Dónde va algo nuevo lo decide el modelo con eso y lo confirma la persona.
  */
 import {AppError, aborted} from './errors.mjs';
-import {fold, sanitizeForModel} from './text.mjs';
+import {cut, fold, sanitizeForModel} from './text.mjs';
 
 const TTL_MS = 60_000; // la estructura cambia poco; un minuto evita repetir decenas de llamadas por conversación
 const LOAD_TIMEOUT_MS = 60_000;
@@ -19,7 +19,7 @@ const short = (s, n) => {
   const t = String(s ?? '')
     .replace(/\s+/g, ' ')
     .trim();
-  return t.length > n ? t.slice(0, n - 1) + '…' : t;
+  return Array.from(t).length > n ? cut(t, n - 1) + '…' : t;
 };
 /** Espera una promesa compartida, pero deja de esperar (sin cancelarla para los demás) si se aborta esta petición. */
 const waitFor = (promise, signal) =>
@@ -176,7 +176,8 @@ export class WikiStructure {
     const chaptersOf = new Map();
     for (const c of chapters) (chaptersOf.get(c.book_id) ?? chaptersOf.set(c.book_id, []).get(c.book_id)).push(c);
     // Con detalle (títulos de sus páginas): el libro pedido y los tres primeros con páginas parecidas.
-    const detail = new Set([book_id, ...(related ?? []).map(x => x.libro.id)].filter(Boolean).slice(0, 4));
+    const wanted = new Set([book_id, ...(related ?? []).map(x => x.libro.id)].filter(Boolean));
+    const detail = new Set([...wanted].slice(0, 4));
     const focusShelves = new Set([shelf_id, ...shelves.filter(s => s.books.some(b => detail.has(b))).map(s => s.id)]);
     // Títulos de un capítulo (o sueltos): si no caben todos, la lista lo dice y dice cómo verlos.
     const titles = (list, filter) =>

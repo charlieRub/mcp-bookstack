@@ -15,7 +15,12 @@ const NOT_A_VARIABLE = `(?!["']?(?:\\$[({]|\\$[A-Z_]{3,20}|<))`; // las variable
 const contains = charClass => `(?=[^\\s|]{0,64}${charClass})`; // la palabra contiene…
 const STRONG_PASSWORD = `${contains('[A-Za-z]')}${contains('\\d')}${contains('[!@#$%^&*?]')}[^\\s|]{8}`; // letras, cifras y símbolos
 const SECRETS = [
-  [/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----/, 'clave privada'],
+  [/-{4,5} ?BEGIN [A-Z\d ]{0,40}PRIVATE KEY(?: BLOCK)? ?-{4,5}/, 'clave privada'], // también PGP y SSH2
+  [/\bPuTTY-User-Key-File-\d/, 'clave privada'],
+  [
+    /\b(?:private|pre-?shared|account|shared ?access|storage)[ _-]?key["']?\s{0,5}[:=]\s{0,5}["']?(?=[A-Za-z\d+/]{0,100}\d)[A-Za-z\d+/]{40,100}={0,2}/i,
+    'clave privada',
+  ],
   [
     new RegExp(`${SECRET_LABEL.source}\\s{0,20}[:=]\\s{0,20}${NOT_A_VARIABLE}(?=\\S{0,64}[\\d!@#$%^&*?])\\S{6}`, 'i'),
     'contraseña, clave o token',
@@ -38,12 +43,23 @@ const SECRETS = [
   [/\b(?:mysql|mysqldump|mariadb)\b[^\n]{0,200}\s-p(?![$<"'])(?=\S{0,128}\d)\S{6}/, 'contraseña en un comando'],
   [/\bsshpass\s{1,20}-p\s{0,20}(?!["']?[$<])\S{4}/, 'contraseña en un comando'],
   [/\bnet\s{1,20}user\s{1,20}\S{1,60}\s{1,20}(?![/*<$"]|\S{0,128}[%$]\w)\S{6}/i, 'contraseña en un comando'],
+  // Etiquetas pegadas a otra palabra: PGPASSWORD=…, SSHPASS=…, "clientSecret": "…", dbPassword: …
+  [
+    new RegExp(
+      `(?:\\b(?:PGPASSWORD|SSHPASS)|[a-z\\d](?:Password|Passwd|Secret|Token|ApiKey))["']?\\s{0,5}[:=]\\s{0,5}["']?${NOT_A_VARIABLE}${contains('[A-Za-z]')}${contains('\\d')}[^\\s|"'(){}]{8}`,
+    ),
+    'contraseña, clave o token',
+  ],
+  [/\bsnmp-server\s{1,5}community\s{1,5}(?=\S{0,64}[A-Za-z])(?=\S{0,64}\d)[^\s<]{6}/i, 'community SNMP'],
   [/\b(?:secret|password)\s{1,5}[05789]\s{1,5}\S{8}/i, 'contraseña en un comando'], // enable secret 9 $9$…
   [/\bsk-[A-Za-z0-9_-]{20}/, 'clave de API'],
+  [/\b(?:[sr]k_(?:live|test)|whsec)_[A-Za-z0-9]{16}/, 'clave de Stripe'],
+  [/\bAIza[A-Za-z0-9_-]{35}|\bGOCSPX-[A-Za-z0-9_-]{20}|\bya29\.[A-Za-z0-9_-]{20}/, 'clave de Google Cloud'],
+  [/\bhv[sb]\.[A-Za-z0-9_-]{20}/, 'token de Vault'],
   [/\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})/, 'token de GitHub'],
-  [/\bglpat-[A-Za-z0-9_-]{20,}/, 'token de GitLab'],
-  [/\bxox[baprs]-[A-Za-z0-9-]{10,}/, 'token de Slack'],
-  [/\bAKIA[0-9A-Z]{16}\b/, 'clave de AWS'],
+  [/\bgl(?:pat|rt|dt|ptt|cbt|soat|ft)-[A-Za-z0-9_-]{20,}/, 'token de GitLab'],
+  [/\b(?:xox[a-z]|xapp)-[A-Za-z0-9-]{10,}/, 'token de Slack'],
+  [/\bA[KS]IA[0-9A-Z]{16}\b/, 'clave de AWS'],
   [/\beyJ[A-Za-z0-9_-]{10,500}\.eyJ[A-Za-z0-9_-]{10}/, 'token JWT'],
   [
     /\b[Aa]uthorization["']?\s{0,5}[:=]\s{0,5}["']?[Bb]asic\s{1,5}(?=[a-z\d+/]{0,200}[A-Z])[A-Za-z\d+/]{12,}/,
@@ -107,7 +123,11 @@ function secretInTable(text) {
   return false;
 }
 
-const URL_WITH_PASSWORD = /:\/\/[^\s/:@<]{0,80}:(?![$<{*])[^\s/@]{4,200}@/;
+// Con «@» sin codificar dentro de la contraseña también («postgres://app:p@ssw0rd@host»).
+const URL_WITH_PASSWORD = /:\/\/[^\s/:@<]{0,80}:(?![$<{*])[^\s/]{4,200}@/;
+// La dirección de un webhook es la credencial: quien la tiene, publica.
+const WEBHOOK =
+  /\bhttps:\/\/(?:hooks\.slack\.com\/(?:services|workflows)|discord(?:app)?\.com\/api\/webhooks)\/[A-Z\d]{6,20}\/[\w-]{6,20}(?:\/[\w-]{16}|[\w-]{20})/;
 
 /** Contraseña sin etiqueta: una palabra de 8 a 64 que mezcla minúsculas, mayúsculas, cifras y símbolos. */
 function unlabeledPassword(text) {
@@ -132,20 +152,46 @@ function unlabeledPassword(text) {
 const PATHS =
   /(?<![\w/\\])(?:~?(?:\/[\w.@+-]{1,100}){2,15}\/?|(?:HK(?:LM|CU|CR|U|CC)|HKEY_[A-Z_]{4,20}|[A-Za-z]):?(?:\\[\w.@+-]{1,100}(?: [A-Z][\w.]{1,20})?){1,20}\\?)(?![\w!$%^&*?])/g;
 
+// Lo que se publica precisamente para comprobarlo no es secreto: huellas y claves públicas de SSH, e integridad (SRI).
+const PUBLIC_VALUES =
+  /\bSHA256:[A-Za-z\d+/]{43}=?|\bsha(?:256|384|512)-[A-Za-z\d+/]{43,88}={0,2}|\b(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-nistp\d{3}|sk-[a-z\d-]{5,30}@openssh\.com)\s{1,5}AAAA[A-Za-z\d+/]{20,2000}={0,2}|\bpublic\s?key\s{0,5}=\s{0,5}[A-Za-z\d+/]{42,44}={0,2}/gi;
+// Rutas relativas en minúsculas («kv/apps/web01»), como las de un gestor de secretos.
+const RELATIVE_PATH = /(?<![\w/\\.:-])[a-z][a-z\d._-]{0,60}(?:\/[a-z][a-z\d._-]{0,60}){2,10}(?![\w!$%^&*?/+=@])/g;
+
+// Letras cirílicas y griegas que se ven igual que las latinas: «Соntraseña» con C y o cirílicas.
+const LOOKALIKES = new Map(
+  [...'АВЕКМНОРСТУХІЈЅаеорсухіјѕԁɡΑΒΕΖΗΙΚΜΝΟΡΤΥΧο'].map((c, i) => [c, 'ABEKMHOPCTYXIJSaeopcyxijsdgABEZHIKMNOPTYXo'[i]]),
+);
+const LOOKALIKE = new RegExp(`[${[...LOOKALIKES.keys()].join('')}]`, 'gu');
+/** El texto como se lee: sin caracteres invisibles, y con las letras de ancho completo o de otro alfabeto como latinas. */
+const asRead = s =>
+  stripInvisible(s)
+    .normalize('NFKC')
+    .replace(LOOKALIKE, c => LOOKALIKES.get(c));
+// Formato que puede partir una palabra sin que se note: «Contra<b>seña</b>».
+const INLINE_TAG = /<\/?(?:b|i|u|s|em|strong|span|font|mark|small|code)\b[^<>\n]{0,200}>/gi;
+
 /** Busca secretos sin contar el formato: «**Contraseña:** `valor`» es lo mismo que «Contraseña: valor». */
 export function findSecret(text) {
-  // NFKC: «Ｐａｓｓｗｏｒｄ：» en ancho completo se lee igual que «Password:».
-  text = stripInvisible(String(text)).normalize('NFKC');
+  text = asRead(String(text));
   if (URL_WITH_PASSWORD.test(text)) return 'enlace con usuario y contraseña';
+  if (WEBHOOK.test(text)) return 'webhook';
   // Una tabla HTML se mira también por filas: ahí la etiqueta es la cabecera de la columna.
-  return findInText(text) ?? (/<tr\b/i.test(text) ? findInText(htmlOutline(text)) : null);
+  return (
+    findInText(text) ??
+    (/<tr\b/i.test(text) ? findInText(htmlOutline(text)) : null) ??
+    (text.search(INLINE_TAG) >= 0 ? findInText(text.replace(INLINE_TAG, '')) : null)
+  );
 }
 
 function findInText(text) {
-  const plain = decodeHtml(text.replace(/<\/?[a-z][^>\n]{0,200}>/gi, ' '))
+  // Se resuelven antes las entidades: «Contra&#8203;seña» también se lee «Contraseña».
+  const plain = asRead(decodeHtml(text.replace(/<\/?[a-z][^>\n]{0,200}>/gi, ' ')))
+    .replace(PUBLIC_VALUES, ' ')
     .replace(/[*`~]+|__/g, '')
     .replace(/https?:\/\/[^\s)?"'>]*/g, ' ') // la ruta de un enlace no es una contraseña; sus parámetros (?token=…) sí se miran
-    .replace(PATHS, ' ');
+    .replace(PATHS, ' ')
+    .replace(RELATIVE_PATH, ' ');
   return (
     matchSecretPattern(plain) ??
     (secretInTable(plain)

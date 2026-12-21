@@ -2,7 +2,7 @@
 // fetched only through `image-gallery/{id}/data`, which enforces BookStack permissions.
 // External images are listed but never fetched (no SSRF); SVG is never returned (active content).
 import {AppError} from './errors.mjs';
-import {decodeHtml, htmlToLine} from './text.mjs';
+import {decodeHtml, dropHtmlComments, headingSpans, htmlToLine} from './text.mjs';
 
 /** Capturas de una página que se pueden pedir. Muy por encima de una guía real: solo protege de una página hecha para bloquear. */
 export const MAX_IMAGES = 1000;
@@ -35,23 +35,24 @@ export function originalPath(pathname) {
 /** Lists <img> in document order with the nearest heading and the text just before it. */
 // publicUrl: URL con la que BookStack publica sus imágenes (APP_URL) cuando el MCP entra por otra (IP o nombre interno).
 export function extractImages(html, baseUrl, publicUrl) {
+  html = dropHtmlComments(html); // lo comentado no se ve: ni es una captura de la página ni su texto debe llegar al modelo
   const out = [];
   const base = new URL(baseUrl);
   const bases = [base, ...(publicUrl ? [new URL(publicUrl)] : [])];
-  const re = /<h([1-6])\b[^<>]*>([\s\S]{0,500}?)<\/h\1>|<img\b[^<>]*>/gi;
+  const titles = headingSpans(html);
   let heading = null,
-    last = 0,
-    m;
-  while ((m = re.exec(String(html ?? ''))) && out.length < MAX_IMAGES) {
-    if (m[1]) {
-      heading = htmlToLine(m[2]).slice(0, 160);
-      last = re.lastIndex;
-      continue;
+    last = 0;
+  for (const m of html.matchAll(/<img\b[^<>]*>/gi)) {
+    if (out.length >= MAX_IMAGES) break;
+    while (titles.length && titles[0].end <= m.index) {
+      const h = titles.shift();
+      heading = htmlToLine(h.inner).slice(0, 160);
+      last = Math.max(last, h.end);
     }
     const src = attr(m[0], 'src');
     if (!src) continue;
-    const before = lastChars(htmlToLine(String(html).slice(last, m.index)), 200);
-    last = re.lastIndex;
+    const before = lastChars(htmlToLine(html.slice(last, m.index)), 200);
+    last = m.index + m[0].length;
     let internal = false,
       path = null;
     if (!src.startsWith('data:')) {

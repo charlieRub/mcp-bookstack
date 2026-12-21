@@ -78,10 +78,21 @@ class Filter:
         plazo = aiohttp.ClientTimeout(total=20)
         async with aiohttp.ClientSession(timeout=plazo, trust_env=False) as http:
             for m in mensajes:
+                contenido = m['content']
                 partes = []
-                for p in m['content']:
+                for idx, p in enumerate(contenido):
                     partes.append(p)
-                    n = await self.enviar(http, url, clave, user['email'], chat, p) if p.get('type') == 'image_url' else None
+                    if p.get('type') != 'image_url':
+                        continue
+                    # Si un turno anterior ya etiquetó esta imagen, no duplicamos la etiqueta ni la reenviamos.
+                    sig = contenido[idx + 1] if idx + 1 < len(contenido) else None
+                    if (
+                        isinstance(sig, dict)
+                        and sig.get('type') == 'text'
+                        and str(sig.get('text', '')).startswith('[La captura anterior es adjunto:')
+                    ):
+                        continue
+                    n = await self.enviar(http, url, clave, user['email'], chat, p)
                     if n:
                         partes.append({'type': 'text', 'text': f'[La captura anterior es adjunto:{n}]'})
                 m['content'] = partes
@@ -97,8 +108,12 @@ class Filter:
             log.warning('Capturas para BookStack: imagen descartada (%s)', type(e).__name__)
             return None
         cabeceras = {'Authorization': f'Bearer {clave}', 'Content-Type': tipo, CORREO: correo.strip(), CHAT: chat}
-        async with http.post(url, data=datos, headers=cabeceras, allow_redirects=False) as r:
-            if r.status != 200:
-                log.warning('Capturas para BookStack: el MCP respondió HTTP %s', r.status)
-                return None
-            return int((await r.json())['n'])
+        try:
+            async with http.post(url, data=datos, headers=cabeceras, allow_redirects=False) as r:
+                if r.status != 200:
+                    log.warning('Capturas para BookStack: el MCP respondió HTTP %s', r.status)
+                    return None
+                return int((await r.json())['n'])
+        except Exception as e:
+            log.warning('Capturas para BookStack: error al enviar imagen (%s)', type(e).__name__)
+            return None

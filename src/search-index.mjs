@@ -16,7 +16,7 @@ import {createHash} from 'node:crypto';
 import {aborted} from './errors.mjs';
 import {auxiliaryFetch, readBody} from './bookstack-api.mjs';
 import {DEFAULTS} from './config.mjs';
-import {fold, htmlToText, listHeadings} from './text.mjs';
+import {fold, htmlToText, listHeadings, sanitizeForModel} from './text.mjs';
 
 /** ¿La línea abre un bloque de código, una lista de pasos o es el separador de una tabla? */
 const isRichLine = l =>
@@ -83,6 +83,9 @@ export const tokens = s =>
       .toLowerCase()
       .replace(/\p{L}+/gu, clitic),
   )
+    // Lenguajes que se quedarían en una sola letra: «C#», «F#» y «C++».
+    .replace(/(?<![a-z0-9])([cf])#(?![a-z0-9#])/g, '$1sharp')
+    .replace(/(?<![a-z0-9])c\+\+(?![a-z0-9+])/g, 'cplusplus')
     .split(/[^a-z0-9ñ._-]+/)
     .flatMap(w => [w, ...w.split(/[._-]/)])
     .map(w => w.replace(/^[._-]+|[._-]+$/g, ''))
@@ -154,7 +157,7 @@ export function isTypoOf(a, b) {
 // Identificadores: con guion, punto o dos puntos entre letras/dígitos, o con dígitos (≥3 caracteres).
 export const extractIdentifiers = q => [
   ...new Set(
-    (String(q).match(/-?[A-Za-z0-9]+(?:[-_.:/][A-Za-z0-9]+)+|-?\b[A-Za-z]*\d[A-Za-z0-9]*\b/g) ?? [])
+    (String(q).match(/-?[A-Za-z0-9]+(?:(?:::|[-_.:/])[A-Za-z0-9]+)+|-?\b[A-Za-z]*\d[A-Za-z0-9]*\b/g) ?? [])
       .map(x => x.toLowerCase())
       .filter(x => x.replace(/^-/, '').length >= 3 && !/^(de|la|el)$/.test(x))
       // Un número corto suelto (105, 230) suele ser un dato de la persona (VM, VMID), no de la documentación.
@@ -282,7 +285,9 @@ function splitLongSection(body) {
  * parent: título de la sección que la contiene (distingue «SW-07 › Reiniciar un puerto» de «SW-13 › Reiniciar un puerto»).
  * section: número de la sección; los trozos de una sección larga comparten número.
  */
-const pageText = page => String(page.markdown || htmlToText(page.html, {markHeadings: true})).replace(/\r/g, '');
+// Sin comentarios HTML: ocultos en la página, sus títulos y su texto no pueden ser secciones ni llegar al modelo.
+const pageText = page =>
+  sanitizeForModel(String(page.markdown || htmlToText(page.html, {markHeadings: true})).replace(/\r/g, ''));
 export function sectionsOf(page) {
   const lines = (typeof page === 'string' ? page : pageText(page)).split('\n');
   const headingMarks = [{i: -1, text: '', level: 0}, ...listHeadings(lines)];
@@ -357,7 +362,8 @@ const identifierRuns = text =>
 
 /** ¿Está el identificador entero? «10.0.0.1» no está en «10.0.0.12», ni «srv-1» en «srv-10». */
 function hasIdentifier(runs, id) {
-  const digit = c => c >= '0' && c <= '9';
+  // En una IPv6 o una MAC las letras también son cifras: «fe80::1» no está en «fe80::1a».
+  const digit = /^(?=.*:.*:)[\da-f:]+$/.test(id) ? c => /[\da-f]/.test(c ?? '') : c => c >= '0' && c <= '9';
   for (let at = runs.indexOf(id); at >= 0; at = runs.indexOf(id, at + 1))
     if (!(digit(id[0]) && digit(runs[at - 1])) && !(digit(id.at(-1)) && digit(runs[at + id.length]))) return true;
   return false;

@@ -1563,3 +1563,315 @@ test('Embeddings: HTTP sin cifrar a una IPv6 remota se rechaza', () => {
   assert.throws(() => cfg({embed_url: 'http://[2001:db8::5]:8080/v1/embeddings'}), {code: 'CONFIG'});
   assert.ok(cfg({embed_url: 'http://[::1]:8080/v1/embeddings'}));
 });
+
+// ---------------------------------------------------------------- Caza de defectos con 500 casos
+const {headingSpans, dropHtmlComments} = await import('../src/text.mjs');
+const {extractImages} = await import('../src/images.mjs');
+const {tokens, extractIdentifiers} = await import('../src/search-index.mjs');
+const markdownEdit = await import('../src/markdown-edit.mjs');
+const {loadConfig} = await import('../src/config.mjs');
+/** Une trozos: así ningún escáner toma por real una clave de ejemplo. */
+const junta = (...p) => p.join('');
+const suelto = s => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+
+test('Configuración: números y sí/no del .env con espacios alrededor', () => {
+  const c = loadConfig({
+    BOOKSTACK_URL: 'https://wiki.test',
+    BOOKSTACK_TOKEN_ID: 'a'.repeat(32),
+    BOOKSTACK_TOKEN_SECRET: 'b'.repeat(32),
+    BOOKSTACK_INDEX_REFRESH_S: ' 600 ',
+    BOOKSTACK_AUDIT: ' false ',
+  });
+  assert.equal(c.index_refresh_s, 600);
+  assert.equal(c.audit, false);
+});
+
+test('Markdown nuevo en una página visual: código con comillas invertidas dentro y enlaces internos, de correo o con título', () => {
+  const html = mdToHtml(
+    'Usa `` a`b `` y [doc](/books/redes/page/vlan), [m](mailto:a@b.test), [t](https://a.test/x_(y) "tit") y <https://b.test/z>',
+  );
+  assert.match(html, /<code>a`b<\/code>/);
+  assert.match(html, /<a href="\/books\/redes\/page\/vlan">doc<\/a>/);
+  assert.match(html, /<a href="mailto:a@b\.test">m<\/a>/);
+  assert.match(html, /<a href="https:\/\/a\.test\/x_\(y\)">t<\/a>/);
+  assert.match(html, /<a href="https:\/\/b\.test\/z">https:\/\/b\.test\/z<\/a>/);
+  assert.doesNotMatch(mdToHtml('[x](//otro.test/a) [y](javascript:alert(1))'), /href/);
+});
+
+test('Editor visual, replace_text: ONBOOT=yes no es HTML activo, java&#115;cript: sí, y comillas simples en atributos', () => {
+  assert.equal(cambia('<p>x</p>', 'x', '<code>ONBOOT=yes</code>'), '<p><code>ONBOOT=yes</code></p>');
+  assert.equal(
+    cambia('<p><a href="https://a.test/?a=1">y</a></p>', 'https://a.test/?a=1', 'https://a.test/?mon=1&onx=2'),
+    '<p><a href="https://a.test/?mon=1&amp;onx=2">y</a></p>',
+  );
+  assert.throws(() => cambia('<p>x</p>', 'x', '<a href="java&#115;cript:alert(1)">x</a>'), {code: 'INVALID'});
+  assert.equal(
+    cambia("<p><img src='https://a.test/a.png' alt='Paso uno'></p>", 'Paso uno', "Paso d'uno"),
+    "<p><img src='https://a.test/a.png' alt='Paso d&#39;uno'></p>",
+  );
+});
+
+test('Títulos HTML con cientos de caracteres de estilos, y comentarios HTML que no llegan al modelo', () => {
+  const largo = `<h2 style="${'margin:0;'.repeat(80)}">Largo</h2><!-- <h2>Oculto</h2> --><h3>Visible</h3>`;
+  assert.deepEqual(
+    htmlHeadings(largo).map(h => h.text),
+    ['Largo', 'Visible'],
+  );
+  assert.equal(headingSpans('<h2>a</h2><h3>b').length, 1);
+  assert.equal(htmlToText('<p>a</p><!-- <p>secreto > x</p> --><p>b</p>').includes('secreto'), false);
+  assert.equal(dropHtmlComments('a<!-- x --!>b'), 'ab');
+  assert.equal(htmlToText('<h2>T<!-- c --!></h2>', {markHeadings: true}), '## T');
+  assert.equal(decodeHtml('a&#9;b&#10;c &le; 5 &plusmn;1 &uarr; &trade;'), 'a\tb\nc ≤ 5 ±1 ↑ ™');
+  const captura = n => `<img src="https://wiki.test/uploads/images/gallery/2026-12/${n}.png">`;
+  assert.deepEqual(
+    extractImages(`<h2>A</h2><!-- ${captura('vieja')} -->${captura('nueva')}`, 'https://wiki.test').map(x => x._path),
+    ['/uploads/images/gallery/2026-12/nueva.png'],
+  );
+});
+
+test('Markdown: una raya de inciso no se toma por opción, y una clave en una tabla sin tuberías exteriores se ve con su columna', () => {
+  assert.equal(saltos('El equipo —web-01— está caído; usa —force=1'), 'El equipo —web-01— está caído; usa --force=1');
+  const r = applyOp('## T\n\nHost | Contraseña\n--- | ---\nsrv | PENDIENTE'.split('\n'), {
+    op: 'replace_text',
+    find: 'PENDIENTE',
+    replace: 'Verano2026x',
+  });
+  assert.deepEqual(r.filas, ['| Host | Contraseña |', '| srv | Verano2026x |']);
+  assert.ok(findSecret(r.filas.join('\n')));
+});
+
+test('Capturas adjuntas en una página visual: una comilla invertida en el texto no oculta las que van detrás', () => {
+  const html = '<p>Ejecuta `ls</p><p><img src="adjunto:1" alt="Paso"></p>';
+  const out = markdownEdit.mapHtmlImages(html, ({alt, src}) =>
+    src === 'adjunto:1' ? `<img alt="${alt}" src="/x.png">` : undefined,
+  );
+  assert.match(out, /src="\/x\.png"/);
+});
+
+test('Índice: C#, F# y C++ se buscan, una IPv6 entera es un identificador y fe80::1 no es fe80::1a', async () => {
+  assert.ok(tokens('C#').includes('csharp'));
+  assert.ok(extractIdentifiers('ping 2001:db8::1').includes('2001:db8::1'));
+  const {index} = await conIndice(
+    wiki({
+      pages: [
+        pagina(1, 'Red A', '## Datos\n\nEnlace local fe80::1a en el switch.'),
+        pagina(2, 'Otra', '## Nada\n\nTexto del router.'),
+        pagina(3, 'Guía C#', '## Compilar C#\n\nUsa dotnet.'),
+        pagina(4, 'Guía C', '## Compilar C\n\nUsa gcc.'),
+      ],
+    }),
+  );
+  assert.equal((await index.search('router fe80::1')).results[0].id, 2);
+  assert.deepEqual(
+    (await index.search('C#')).results.map(r => r.id),
+    [3],
+  );
+});
+
+test('Comentarios HTML en una página Markdown: ni se buscan, ni son secciones, ni salen en las líneas de la búsqueda exacta', async () => {
+  const md = '## Público\n\nTexto con clave visible.\n\n<!--\n## Viejo\nPALABRAOCULTA99 y clave antigua\n-->';
+  const api = wiki({pages: [pagina(1, 'Oculta', md), pagina(2, 'Otra', '## Nada\n\nTexto.')]});
+  const {index, service} = await conIndice(api);
+  assert.deepEqual((await index.search('PALABRAOCULTA99')).results, []);
+  assert.deepEqual((await service.readPage({id: 1})).secciones, ['Público']);
+  const get = api.get;
+  api.get = async (path, params) =>
+    path === 'search' ? {total: 1, data: [{id: 1, type: 'page', name: 'Oculta'}]} : get(path, params);
+  const lineas = (await new WikiService(api, cfg()).search({query: 'clave'})).results[0].lineas;
+  assert.deepEqual(lineas, ['Texto con clave visible.']);
+});
+
+test('Lectura de una página visual: las secciones salen de su HTML, no de lo exportado', async () => {
+  const html =
+    '<h2>1. Inicio</h2><p>x</p><pre><code># Esto no es sección\n## Tampoco</code></pre><h2>2. Tabla</h2><p>y</p>';
+  const api = wiki({pages: [pagina(1, 'Visual', '', {html})]});
+  const get = api.get;
+  // Una exportación sin las vallas del bloque de código.
+  api.get = async (path, params) =>
+    path === 'pages/1/export/markdown'
+      ? '1. Inicio\nx\n# Esto no es sección\n## Tampoco\n2. Tabla\ny'
+      : get(path, params);
+  assert.deepEqual((await new WikiService(api, cfg()).readPage({id: 1})).secciones, ['1. Inicio', '2. Tabla']);
+});
+
+test('Textos recortados sin partir un emoji: sección siguiente y descripciones del mapa', async () => {
+  const pages = [
+    pagina(1, 'Proxy', `## Proxy\n\nUsa prx-zz1.\n\n## Detalle\n\na${'😀'.repeat(800)}`),
+    pagina(2, 'Otra', '## Nada\n\nTexto.'),
+  ];
+  const {service} = await conIndice(wiki({pages}));
+  const r = (await service.search({query: 'prx-zz1'})).results[0];
+  assert.ok(r.texto_siguiente && !suelto(r.texto_siguiente));
+  const s = new WikiStructure(wiki(), cfg());
+  const mapa = s.buildMap(
+    {shelves: [], books: [{id: 7, name: 'L', description: `a${'😀'.repeat(200)}`}], chapters: [], truncated: false},
+    {all: true, books: new Set(), shelves: new Set()},
+    null,
+    {compact: false},
+  );
+  assert.ok(!suelto(mapa.libros_sin_estante[0].descripcion));
+});
+
+test('wiki_map: varias páginas parecidas del mismo libro no quitan el detalle a los demás libros', () => {
+  const s = new WikiStructure(wiki(), cfg());
+  const pages = new Map([7, 8].map(id => [id, new Map([[0, [`Página ${id}`]]])]));
+  const mapa = s.buildMap(
+    {shelves: [], books: [7, 8].map(id => ({id, name: `L${id}`})), chapters: [], truncated: false},
+    {all: true, books: new Set(), shelves: new Set()},
+    pages,
+    {related: [7, 7, 7, 8].map(id => ({libro: {id}})), book_id: 7, compact: true},
+  );
+  assert.deepEqual(
+    mapa.libros_sin_estante.map(b => b.id),
+    [7, 8],
+  );
+  assert.deepEqual(mapa.libros_sin_estante[1].titulos_sin_capitulo, ['Página 8']);
+});
+
+test('Secretos de la ronda de 500: claves PGP/SSH2/PuTTY, servicios en la nube, webhooks y letras de otro alfabeto', () => {
+  for (const t of [
+    junta('-----BEGIN PGP ', 'PRIVATE KEY BLOCK-----'),
+    junta('---- BEGIN SSH2 ', 'PRIVATE KEY ----'),
+    junta('PuTTY-User-', 'Key-File-3: ssh-ed25519'),
+    junta('private_key = "', 'Ab12'.repeat(11), '"'),
+    junta('PGPASS', 'WORD=Kx9', 'vTq2mLp'),
+    junta('"clientSecret": "', 'q8Rt', 'Zx2mLp9w"'),
+    junta('snmp-server community ', 'Rw9x', 'Kq2 RW'),
+    junta('sk_', 'live_', 'a1B2c3D4e5F6g7H8i9'),
+    junta('AIza', 'Sy', 'A'.repeat(33)),
+    junta('hvs.', 'CAESIJ', 'x'.repeat(20)),
+    junta('glrt-', 'a'.repeat(20)),
+    junta('xapp-', '1-A0B1C2D3E4'),
+    junta('ASIA', 'ABCDEFGHIJKLMNOP'),
+    junta('postgres://app:p@', 'ssw0rd@db.test/x'),
+    junta('https://hooks.slack.com/services/', 'T0123ABC/B0456DEF/', 'a'.repeat(24)),
+    junta('Сontraseña', ': Verano2026'), // C cirílica
+    junta('Contra<b>seña</b>', ': Verano2026'),
+    junta('Contra&#8203;seña', ': Verano2026'),
+  ])
+    assert.ok(findSecret(t), t);
+  for (const t of [
+    junta('ssh-ed25519 AAAA', 'C3NzaC1lZDI1NTE5AAAAI', 'b'.repeat(30), ' admin@pc'),
+    junta('SHA256:', 'a'.repeat(43)),
+    junta('integrity="sha384-', 'x'.repeat(64), '"'),
+    'Ruta: kv/apps/web01 con token en Vault',
+  ])
+    assert.equal(findSecret(t), null, t);
+});
+
+const {createProposalStore} = await import('../src/proposal-store.mjs');
+/** BookStack en memoria que además escribe; las rutas de `falla` responden con ese código. */
+function wikiQueEscribe(pages, falla = {}) {
+  const api = wiki({pages});
+  api.send = async (_m, path, body) => {
+    if (falla[path]) throw new AppError(falla[path], 'BookStack no ha respondido.');
+    return {id: Number(path.split('/')[1]) || 50, ...body, revision_count: 2};
+  };
+  return api;
+}
+const dePersona = mensaje => {
+  const h = {'x-openwebui-user-email': 'ana@x.test', 'x-openwebui-chat-id': 'c1', 'x-openwebui-message-id': mensaje};
+  return {http: {req: {headers: {get: k => h[k.toLowerCase()] ?? null}}}};
+};
+const dosPaginas = () => [1, 2].map(id => pagina(id, `P${id}`, `## A\n\nTexto ${id}.`));
+
+test('Lote de cambios: en modo prueba no dice que se guardó, y un fallo sin respuesta se da como sin confirmar', async () => {
+  const proponer = async w =>
+    (
+      await Promise.all(
+        [1, 2].map(id =>
+          w.proposeUpdate(
+            {page_id: id, operations: [{op: 'replace_text', find: `Texto ${id}`, replace: 'Nuevo'}]},
+            undefined,
+            'ana@x',
+            {chat: 'c', mensaje: 'm1'},
+          ),
+        ),
+      )
+    )
+      .map(p => p.change_id)
+      .join(',');
+  const confirma = {chat: 'c', mensaje: 'm2', verificada: true};
+  const prueba = new WriteService(
+    wikiQueEscribe(dosPaginas()),
+    cfg({write_enabled: true, write_all: true, write_dry_run: true}),
+  );
+  const r = await prueba.applyChanges(
+    {change_id: await proponer(prueba), confirmed: true},
+    undefined,
+    'ana@x',
+    confirma,
+  );
+  assert.equal(r.aplicado, false);
+  assert.equal(r.modo_prueba, true);
+  const w = new WriteService(
+    wikiQueEscribe(dosPaginas(), {'pages/2': 'UNCERTAIN'}),
+    cfg({write_enabled: true, write_all: true}),
+  );
+  await assert.rejects(w.applyChanges({change_id: await proponer(w), confirmed: true}, undefined, 'ana@x', confirma), {
+    code: 'PARTIAL',
+    message: /está sin confirmar/,
+  });
+});
+
+test('apply_change de un lote guardado a medias dice aplicado «en parte», y el aviso al crear un libro o estante llega', async () => {
+  const store = createProposalStore();
+  const api = wikiQueEscribe(dosPaginas(), {'pages/2': 'UNCERTAIN'});
+  const T = createServer(cfg({write_enabled: true, write_all: true}), {api, store, audit: () => {}})._registeredTools;
+  for (const kind of ['book', 'shelf']) {
+    const r = await T.propose_new_page.handler(
+      {kind, name: `Nuevo ${kind}`, aviso_persona: 'Ya hay uno parecido'},
+      dePersona('m1'),
+    );
+    assert.deepEqual(store.pending.get(r.structuredContent.data.change_id).detalle, [
+      'Aviso del asistente: Ya hay uno parecido',
+    ]);
+  }
+  const ids = [];
+  for (const id of [1, 2]) {
+    const op = {op: 'replace_text', find: `Texto ${id}`, replace: 'Nuevo'};
+    ids.push(
+      (await T.propose_page_update.handler({page_id: id, operations: [op]}, dePersona('m1'))).structuredContent.data
+        .change_id,
+    );
+  }
+  const r = await T.apply_change.handler({change_id: ids.join(','), confirmed: true}, dePersona('m2'));
+  assert.equal(r.structuredContent.error.code, 'PARTIAL');
+  assert.equal(r.structuredContent.aplicado, 'en parte');
+});
+
+test('Propuestas: título solo con espacios se rechaza al proponer, y una captura adjunta no se escribe entera en JSON', async () => {
+  const w = new WriteService(wikiQueEscribe([]), cfg({write_enabled: true, write_all: true}));
+  await assert.rejects(w.proposeNewPage({book_id: 7, name: '   ', markdown: 'x'}, undefined, 'ana@x', {chat: 'c'}), {
+    code: 'INVALID',
+  });
+  const captura = {
+    toJSON() {
+      throw new Error('se ha serializado la captura');
+    },
+  };
+  assert.ok(w.store({kind: 'create', name: 'x', owner: 'a', chat: 'c', uploads: [{n: 1, hash: 'h', data: captura}]}));
+});
+
+test('read_page con un ID que no es un entero se rechaza sin llamar a BookStack', async () => {
+  const T = createServer(cfg(), {api: wiki(), audit: () => {}})._registeredTools;
+  for (const ids of ['1.5', '99999999999999999999', 'abc'])
+    assert.equal((await T.read_page.handler({ids}, {})).structuredContent.error.code, 'INVALID', ids);
+});
+
+test('get_image: una petición cancelada mientras espera turno sale de la cola en el acto', async () => {
+  const api = {
+    get: (_p, _q, {signal} = {}) =>
+      new Promise((_, no) => signal?.addEventListener('abort', () => no(new AppError('CANCELLED', 'cancelada')))),
+  };
+  const imagen = createServer(cfg(), {api, audit: () => {}})._registeredTools.get_image.handler;
+  const ocupadas = Array.from({length: 4}, () => new AbortController());
+  const enCurso = ocupadas.map(c => imagen({page_id: 1, index: 0}, {signal: c.signal}));
+  const quinta = new AbortController();
+  const r = imagen({page_id: 1, index: 0}, {signal: quinta.signal});
+  setTimeout(() => quinta.abort(), 20);
+  const espera = new Promise(ok => setTimeout(() => ok('sigue en la cola'), 1000));
+  assert.equal(await Promise.race([r.then(x => x.structuredContent.error.code), espera]), 'CANCELLED');
+  for (const c of ocupadas) c.abort();
+  await Promise.allSettled(enCurso);
+});
