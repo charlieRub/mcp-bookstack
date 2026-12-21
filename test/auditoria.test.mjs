@@ -1230,3 +1230,29 @@ test('Formulario sellado: una aceptación sin sello válido, alterada o repetida
   assert.equal(formularios - antes.formularios, 2, 'el sello repetido obliga a mostrar el formulario de nuevo');
   assert.equal(page.revision_count, antes.revision + 1);
 });
+
+test('WYSIWYG y secretos: &nbsp;, colspan, <hr>, HTML activo bloqueado y tokens sin etiqueta', async () => {
+  const {applyHtmlOp, mdToHtml} = await import('../src/html-edit.mjs');
+  // 1. replace_text tolera &nbsp; cuando el modelo pasa espacio normal
+  const nb = applyHtmlOp('<p>Servidor&nbsp;principal activo</p>', {
+    op: 'replace_text',
+    find: 'Servidor principal activo',
+    replace: 'Servidor secundario activo',
+  });
+  assert.match(nb.html, /Servidor secundario activo/);
+  // 2. add_table_row suma colspan al contar columnas reales
+  const cs = applyHtmlOp(
+    '<h2>Equipos</h2><table><thead><tr><th colspan="2">Servidor</th><th>Rol</th></tr></thead><tbody><tr><td>A</td><td>1.1.1.1</td><td>DB</td></tr></tbody></table>',
+    {op: 'add_table_row', heading: 'Equipos', row: ['B', '2.2.2.2', 'App']},
+  );
+  assert.match(cs.html, /<td>B<\/td><td>2\.2\.2\.2<\/td><td>App<\/td>/);
+  // 3. mdToHtml convierte --- a <hr>
+  assert.match(mdToHtml('Uno\n\n---\n\nDos'), /<hr>/);
+  // 4. replace_text bloquea HTML activo
+  assert.throws(() =>
+    applyHtmlOp('<p>Foto</p>', {op: 'replace_text', find: '<p>Foto</p>', replace: '<img src=x onerror=alert(1)>'}),
+  );
+  // 5. findSecret detecta tokens de GitHub/GitLab/Slack incluso sin etiqueta delante
+  assert.ok(findSecret('ghp_1234567890abcdef1234567890abcdef1234'));
+  assert.ok(findSecret('glpat-1234567890abcdefghij'));
+});

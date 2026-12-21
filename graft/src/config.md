@@ -1,0 +1,22 @@
+# src/config.mjs
+
+- number · function · L19-L19 — number = (min, max, def)
+- integer · function · L20-L20 — integer = (min, max, def)
+- boolean · function · L21-L26 — boolean = def
+- text · function · L27-L27 — text = (max, def)
+- template · function · L28-L28 — template = max
+- url · function · L29-L29 — url = ()
+- credential · function · L30-L39 — credential = max
+- secret · function · L40-L40 — secret = max
+- splitList · function · L41-L41 — splitList = v
+- people · function · L42-L47 — people = ()
+- normalizeEmail · function · L49-L53 — normalizeEmail = x
+- inList · function · L56-L63 — inList = (list, email)
+- fail · function · L360-L362 — fail = message
+- baseUrl · function · L364-L381 — function baseUrl(value, allowHttp)
+- explainIssues · function · L384-L392 — function explainIssues(issues)
+- validateConfig · function · L394-L437 — function validateConfig(input)
+- readConfigFile · function · L439-L453 — function readConfigFile(path)
+- unknownVariables · function · L462-L465 — unknownVariables = (env = process.env)
+- loadConfig · function · L468-L502 — function loadConfig(env = process.env)
+- describeConfig · function · L505-L519 — function describeConfig(config)

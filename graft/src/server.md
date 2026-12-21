@@ -1,0 +1,23 @@
+# src/server.mjs
+
+- markNotSaved · function · L58-L66 — function markNotSaved(envelope, name)
+- recordGap · function · L77-L100 — async function recordGap(config, audit, {tema, terminos = [], motivo = 'no_encontrado'})
+- redact · function · L78-L78 — redact = x
+- createServer · function · L102-L1036 — function createServer( config, { audit = writeLog, api = new BookStackApi(config), store, index, structure = new WikiStructure(api, config, index), } = {}, )
+- header · function · L135-L135 — header = (ctx, newName)
+- userOf · function · L136-L136 — userOf = ctx
+- formAvailable · function · L138-L139 — formAvailable = ctx
+- personName · function · L142-L150 — personName = raw
+- originOf · function · L151-L155 — originOf = ctx
+- contextSignal · function · L156-L156 — contextSignal = ctx
+- rememberGaps · function · L165-L188 — function rememberGaps(ctx, query, data)
+- stopRepeatedMisses · function · L190-L197 — function stopRepeatedMisses(ctx, data)
+- noteSameResults · function · L202-L224 — function noteSameResults(ctx, data)
+- operation · function · L226-L294 — async function operation(name, ctx, fn, shape)
+- addTool · function · L297-L312 — function addTool(name, description, inputSchema, fn, {annotations = ro, forma: shape} = {})
+- tool · function · L313-L315 — tool = (name, ...rest)
+- writeShape · function · L502-L534 — writeShape = a
+- md · function · L503-L518 — md = s
+- wtool · function · L537-L587 — wtool = (name, description, inputSchema, annotations, fn)
+- readResource · function · L921-L958 — readResource = async (uri, variables, ctx)
+- prompt · function · L1008-L1008 — prompt = text

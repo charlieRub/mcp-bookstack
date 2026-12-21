@@ -1,0 +1,15 @@
+{
+  "nodeCount": 581,
+  "edgeCount": 1956,
+  "languages": [
+    "javascript",
+    "python"
+  ],
+  "totalCount": 581,
+  "readyCount": 0,
+  "staleCount": 0,
+  "dirty": false,
+  "syncing": false,
+  "syncedAt": "2026-12-20T20:46:41.487Z",
+  "lastFile": "MEMORY.md"
+}

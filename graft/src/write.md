@@ -1,0 +1,65 @@
+# src/write.mjs
+
+- wordsOf · function · L66-L69 — wordsOf = s
+- addedText · function · L71-L71 — addedText = op
+- placeUploads · function · L79-L86 — placeUploads = p
+- uploadResult · function · L88-L100 — function uploadResult(p, unplaced)
+- personNote · function · L103-L108 — personNote = t
+- tagList · function · L113-L113 — tagList = tags
+- describeOps · function · L115-L146 — function describeOps(preview)
+- short · function · L116-L122 — short = v
+- added · function · L123-L123 — added = v
+- where · function · L124-L124 — where = v
+- similarNames · function · L148-L162 — function similarNames(name, items, max = 3)
+- WriteService · class · L165-L2067 — class WriteService
+- constructor · method · L166-L169 — constructor(api, config, audit = () => {}, {store = createProposalStore(), index = null, structure} = {})
+- checkEnabled · method · L171-L174 — checkEnabled()
+- discardPending · method · L177-L184 — discardPending(requester)
+- authorOf · method · L187-L190 — authorOf(owner, origin)
+- withRollbackOnError · method · L192-L199 — async withRollbackOnError(requester, fn)
+- allowedBooks · method · L202-L218 — async allowedBooks(signal)
+- allowed · method · L221-L231 — async allowed(bookId, signal, {fresh = false} = {})
+- resolveBook · method · L233-L259 — async resolveBook({book_id, book_name}, signal)
+- resolveChapter · method · L261-L315 — async resolveChapter({book_id, chapter_id, chapter_name, create_chapter = false}, signal)
+- store · method · L322-L346 — store(p)
+- checkCodeBlocks · method · L349-L361 — checkCodeBlocks(before, after)
+- checkActiveHtml · method · L364-L371 — checkActiveHtml(before, after)
+- checkText · method · L373-L383 — checkText(text)
+- checkTicket · method · L386-L402 — checkTicket(ticket)
+- markdownOf · method · L404-L419 — async markdownOf(page, signal)
+- checkImages · method · L426-L543 — async checkImages(texts, current, attached, who, signal)
+- galleryPath · function · L430-L440 — galleryPath = src
+- sources · function · L441-L447 — sources = t
+- proposeUndo · method · L546-L610 — proposeUndo({page_id, ticket, aviso_persona}, signal, owner = null, origin = {})
+- proposeUpdate · method · L612-L933 — proposeUpdate( { page_id, attached_images = 0, operations = [], changelog, ticket, tags, summary, name, chapter_id, chapter_name, create_chapter = false, aviso_persona, corrige, }, signal, owner = null, origin = {}, )
+- proposeChapter · method · L935-L1028 — proposeChapter( {book_id, book_name, chapter_id, name, description, tags, summary, ticket}, signal, owner = null, origin = {}, )
+- resolveShelf · method · L1034-L1070 — async resolveShelf({shelf_id, shelf_name, create_shelf = false}, signal)
+- checkNewBookName · method · L1076-L1092 — async checkNewBookName(name, shelf, signal)
+- proposeBook · method · L1095-L1144 — proposeBook( {name, description, tags, shelf_id, shelf_name, create_shelf, summary, ticket}, signal, owner = null, origin = {}, )
+- proposeShelf · method · L1147-L1189 — proposeShelf({name, description, tags, summary, ticket}, signal, owner = null, origin = {})
+- proposeNewPage · method · L1191-L1397 — proposeNewPage( { book_id, book_name, create_book = false, shelf_id, shelf_name, create_shelf = false, chapter_id, chapter_name, create_chapter = false, name, attached_images = 0, markdown, tags, summary, changelog, aviso_persona, }, signal, owner = null, origin = {}, )
+- getLiveProposal · method · L1400-L1428 — getLiveProposal(change_id, owner)
+- describeForConfirmation · method · L1434-L1501 — async describeForConfirmation(change_id, owner, signal, messageId)
+- nameOf · function · L1449-L1461 — nameOf = async (type, id)
+- otherPending · method · L1504-L1512 — otherPending(requester, exceptId)
+- confirmable · method · L1516-L1526 — confirmable(change_id, owner, messageId, verified = false)
+- applyChanges · method · L1532-L1577 — async applyChanges({change_id, confirmed}, signal, owner = null, requester = {})
+- proposeDeletePage · method · L1580-L1630 — async proposeDeletePage({page_id, motivo, ticket, aviso_persona}, signal, owner = null, origin = {})
+- checkFresh · method · L1633-L1649 — async checkFresh(p, signal)
+- apply · method · L1651-L1657 — async apply({change_id, confirmed}, signal, owner = null, requester = {})
+- applyProposal · method · L1660-L1712 — async applyProposal(change_id, p, signal, owner, {mensaje: messageId, verificada} = {}, locked = false)
+- record · function · L1666-L1674 — record = details
+- save · function · L1687-L1696 — save = ()
+- createdBy · method · L1715-L1721 — createdBy(p)
+- sendWrite · method · L1724-L1743 — async sendWrite(p, record, metodo, path, body, signal)
+- uploadImages · method · L1746-L1760 — async uploadImages(p, page_id, record, signal)
+- findChapterByName · method · L1763-L1769 — async findChapterByName(book_id, name, signal)
+- findPagesByName · method · L1772-L1775 — async findPagesByName(name, signal)
+- createChapterForPage · method · L1777-L1786 — async createChapterForPage(p, record, book_id, signal)
+- saveChapter · method · L1788-L1833 — async saveChapter(p, record, signal)
+- ensureShelf · method · L1836-L1847 — async ensureShelf(p, record, signal)
+- ensureBook · method · L1853-L1901 — async ensureBook(p, record, signal, extra = {})
+- saveBook · method · L1903-L1917 — async saveBook(p, record, signal)
+- deletePage · method · L1919-L1940 — async deletePage(p, record, signal)
+- saveShelf · method · L1942-L1972 — async saveShelf(p, record, signal)
+- savePage · method · L1974-L2066 — async savePage(p, record, signal)

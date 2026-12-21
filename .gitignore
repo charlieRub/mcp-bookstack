@@ -1,8 +1,6 @@
 node_modules/
 evidence/
 coverage/
-graft/
-.ignore
 
 # Secretos y datos de cada instalación: nunca en el repositorio
 mcp.env

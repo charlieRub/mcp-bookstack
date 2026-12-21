@@ -39,6 +39,9 @@ const SECRETS = [
   [/\bnet\s{1,20}user\s{1,20}\S{1,60}\s{1,20}(?![/*<$"]|\S{0,128}[%$]\w)\S{6}/i, 'contraseña en un comando'],
   [/\b(?:secret|password)\s{1,5}[05789]\s{1,5}\S{8}/i, 'contraseña en un comando'], // enable secret 9 $9$…
   [/\bsk-[A-Za-z0-9_-]{20}/, 'clave de API'],
+  [/\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})/, 'token de GitHub'],
+  [/\bglpat-[A-Za-z0-9_-]{20,}/, 'token de GitLab'],
+  [/\bxox[baprs]-[A-Za-z0-9-]{10,}/, 'token de Slack'],
   [/\bAKIA[0-9A-Z]{16}\b/, 'clave de AWS'],
   [/\beyJ[A-Za-z0-9_-]{10,500}\.eyJ[A-Za-z0-9_-]{10}/, 'token JWT'],
   [/\b(?:Bearer|Token)\s+[A-Za-z0-9._:-]{20,}/, 'cabecera de autenticación'],

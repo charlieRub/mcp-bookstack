@@ -1,0 +1,27 @@
+# test/auditoria.test.mjs
+
+- cfg · function · L19-L19 — cfg = (extra = {})
+- pagina · function · L20-L32 — pagina = (id, name, markdown, extra = {})
+- wiki · function · L34-L48 — function wiki({pages = [], books = [{id: 7, name: 'Libro'}], chapters = [], shelves = [], max = 500} = {})
+- get · method · L37-L46 — async get(path, {count = 100, offset = 0} = {})
+- conIndice · function · L49-L53 — async function conIndice(api, extra)
+- relleno · function · L56-L57 — relleno = n
+- captura · function · L86-L86 — captura = i
+- editables · function · L188-L189 — editables = async extra
+- get · method · L205-L214 — async get(path, params)
+- w · function · L252-L253 — w = ()
+- op · function · L254-L254 — op = replace
+- fetchImpl · function · L347-L347 — fetchImpl = async ()
+- peticion · function · L357-L380 — peticion = (port, {token = TOKEN, host = 'mcp.test', body, headers} = {})
+- audit · method · L410-L410 — audit()
+- cobertura · function · L429-L429 — cobertura = async query
+- sw · function · L481-L482 — sw = (n, vlan)
+- servidor · function · L534-L568 — async function servidor(t, pages)
+- audit · method · L549-L549 — audit()
+- estado · function · L612-L612 — estado = async q
+- cobertura · function · L625-L625 — cobertura = async q
+- secciones · function · L662-L662 — secciones = (n, f)
+- hayMas · function · L684-L685 — hayMas = async (query, limit = 10)
+- img · function · L738-L738 — img = i
+- largo · function · L768-L768 — largo = t
+- audit · method · L792-L792 — audit()

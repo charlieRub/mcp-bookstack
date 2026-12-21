@@ -1,0 +1,46 @@
+# src/markdown-edit.mjs
+
+- isTableRow · function · L8-L8 — isTableRow = l
+- isHeadingLine · function · L9-L9 — isHeadingLine = l
+- firstCell · function · L10-L13 — firstCell = l
+- multiset · function · L14-L18 — multiset = arr
+- subtractMultiset · function · L19-L23 — subtractMultiset = (a, b)
+- markCodeLines · function · L26-L30 — markCodeLines = md
+- stepJump · function · L33-L44 — function stepJump(md)
+- brokenSteps · function · L47-L68 — function brokenSteps(before, after)
+- read · function · L48-L65 — read = md
+- lostSections · function · L71-L97 — function lostSections(original, proposed, final)
+- read · function · L72-L94 — read = md
+- analyzeChange · function · L100-L214 — function analyzeChange(before, after, finds = [])
+- level · function · L150-L150 — level = l
+- imagesIn · function · L178-L178 — imagesIn = l
+- normalizeLineBreaks · function · L217-L231 — normalizeLineBreaks = t
+- imgAttr · function · L237-L237 — imgAttr = (tag, name)
+- mapImages · function · L243-L263 — function mapImages(markdown, fn)
+- cleanHeading · function · L266-L271 — cleanHeading = h
+- cleanBook · function · L273-L276 — cleanBook = s
+- cleanChapter · function · L277-L280 — cleanChapter = s
+- section · function · L283-L312 — function section(lines, wanted)
+- trimEnd · function · L314-L318 — trimEnd = (lines, from, to)
+- cell · function · L319-L323 — cell = v
+- row · function · L324-L324 — row = cells
+- isTableLine · function · L325-L325 — isTableLine = l
+- columns · function · L326-L331 — columns = l
+- tableIn · function · L333-L343 — function tableIn(lines, sec)
+- previewText · function · L346-L352 — previewText = (s, n)
+- tableRowsIn · function · L355-L368 — function tableRowsIn(md, header)
+- stripRepeatedHeading · function · L371-L375 — function stripRepeatedHeading(markdown, heading)
+- applyOp · function · L378-L606 — function applyOp(lines, op, internal = false)
+- excerpt · function · L379-L379 — excerpt = (ls, a, b)
+- isListItem · function · L535-L535 — isListItem = l
+- checkDuplicateHeadings · function · L547-L555 — checkDuplicateHeadings = (inserted, keptLines)
+- takeChangelogRows · function · L618-L635 — function takeChangelogRows(operations)
+- describeChange · function · L638-L645 — describeChange = (operations, renamedTo, chapterTarget)
+- given · function · L650-L650 — given = v
+- sentence · function · L651-L651 — sentence = s
+- changelogLine · function · L654-L661 — function changelogLine(entry, author, date = new Date().toISOString().slice(0, 10))
+- stripChangelog · function · L667-L675 — function stripChangelog(lines)
+- addChangelog · function · L677-L724 — function addChangelog(lines, entry, author)
+- tagsText · function · L726-L731 — tagsText = tags
+- revisionNote · function · L734-L738 — revisionNote = s
+- mergeTags · function · L740-L748 — function mergeTags(existing, wanted)

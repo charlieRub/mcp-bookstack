@@ -136,12 +136,18 @@ export function mdToHtml(md) {
       out.push(`<blockquote><p>${qs.join('<br>')}</p></blockquote>`);
       continue;
     }
+    // Línea horizontal (---, ***, ___)
+    if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
+      out.push('<hr>');
+      i++;
+      continue;
+    }
     // Párrafo normal (junta líneas contiguas que no abren otro bloque)
     const para = [];
     while (
       i < lines.length &&
       lines[i].trim() &&
-      !/^\s*(```|~~~|#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s?)/.test(lines[i]) &&
+      !/^\s*(```|~~~|#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s?|(?:---+|\*\*\*+|___+)\s*$)/.test(lines[i]) &&
       !(isTableRow(lines[i]) && i + 1 < lines.length && isSepRow(lines[i + 1]))
     ) {
       para.push(inlineMdToHtml(lines[i].trim()));
@@ -197,14 +203,31 @@ export function applyHtmlOp(html, op, internal = false) {
 
   if (op.op === 'replace_text') {
     if (!op.find) throw new AppError('INVALID', 'replace_text requiere «find».');
-    let needle = op.find;
-    let count = src.split(needle).length - 1;
-    if (!count) {
+    let matchStart = -1;
+    let matchLen = 0;
+    let count = src.split(op.find).length - 1;
+    if (count === 1) {
+      matchStart = src.indexOf(op.find);
+      matchLen = op.find.length;
+    } else if (!count) {
       const escaped = escHtml(op.find);
-      const n2 = src.split(escaped).length - 1;
-      if (n2) {
-        needle = escaped;
-        count = n2;
+      count = src.split(escaped).length - 1;
+      if (count === 1) {
+        matchStart = src.indexOf(escaped);
+        matchLen = escaped.length;
+      } else if (!count && /[ \u00a0]/.test(op.find)) {
+        // El editor visual (TinyMCE) inserta &nbsp; con frecuencia en lugar de espacios normales.
+        const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const pat = escHtml(op.find)
+          .split(/[ \u00a0]+/)
+          .map(escRe)
+          .join('(?: |&nbsp;|\\u00a0)+');
+        const matches = [...src.matchAll(new RegExp(pat, 'g'))];
+        count = matches.length;
+        if (count === 1) {
+          matchStart = matches[0].index;
+          matchLen = matches[0][0].length;
+        }
       }
     }
     if (count > 1)
@@ -227,9 +250,9 @@ export function applyHtmlOp(html, op, internal = false) {
       throw new AppError('INVALID', 'El reemplazo contiene HTML activo no permitido.');
     }
     const repl = hasHtmlTags ? String(op.replace ?? '') : inlineMdToHtml(String(op.replace ?? ''));
-    const pos = src.indexOf(needle);
-    const out = src.slice(0, pos) + repl + src.slice(pos + needle.length);
-    return {html: out, antes: preview(needle), despues: preview(repl)};
+    const matched = src.slice(matchStart, matchStart + matchLen);
+    const out = src.slice(0, matchStart) + repl + src.slice(matchStart + matchLen);
+    return {html: out, antes: preview(matched), despues: preview(repl)};
   }
 
   if (op.op === 'append') {
@@ -291,7 +314,13 @@ export function applyHtmlOp(html, op, internal = false) {
     const tableStartRel = body.lastIndexOf('<table', tableEndRel);
     const tableHtml = body.slice(Math.max(0, tableStartRel), tableEndRel + 8);
     const firstRow = /<tr\b[^>]*>([\s\S]{0,4000}?)<\/tr>/i.exec(tableHtml);
-    const cols = firstRow ? (firstRow[1].match(/<(?:th|td)\b/gi) ?? []).length : 0;
+    let cols = 0;
+    if (firstRow) {
+      for (const cell of firstRow[1].matchAll(/<(?:th|td)\b([^<>]{0,200})>/gi)) {
+        const span = /\bcolspan\s*=\s*["']?(\d{1,3})/i.exec(cell[1]);
+        cols += span ? Math.max(1, Number(span[1])) : 1;
+      }
+    }
     if (!Array.isArray(op.row) || (cols > 0 && op.row.length !== cols)) {
       throw new AppError(
         'INVALID',

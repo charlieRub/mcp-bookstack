@@ -1,0 +1,79 @@
+# src/search-index.mjs
+
+- isRichLine · function · L22-L23 — isRichLine = l
+- stem · function · L60-L67 — stem = w
+- clitic · function · L70-L78 — clitic = w
+- tokens · function · L80-L90 — tokens = s
+- compact · function · L142-L142 — compact = w
+- isTypoOf · function · L143-L152 — function isTypoOf(a, b)
+- extractIdentifiers · function · L155-L163 — extractIdentifiers = q
+- extractKeyTerms · function · L181-L198 — function extractKeyTerms(q, known = () => false)
+- extractShortNames · function · L200-L203 — extractShortNames = q
+- topicsOf · function · L217-L231 — function topicsOf(q)
+- synonyms · function · L233-L236 — synonyms = t
+- stripHeadingMarkup · function · L239-L242 — stripHeadingMarkup = h
+- splitLongParagraph · function · L248-L262 — function splitLongParagraph(paragraph)
+- splitLongSection · function · L264-L277 — function splitLongSection(body)
+- pageText · function · L285-L285 — pageText = page
+- sectionsOf · function · L286-L305 — function sectionsOf(page)
+- isRevoked · function · L310-L310 — isRevoked = e
+- errorText · function · L311-L311 — errorText = e
+- withTimeout · function · L312-L312 — withTimeout = (signal, ms)
+- byScore · function · L313-L313 — byScore = (a, b)
+- termFrequencies · function · L316-L325 — function termFrequencies(fields)
+- bm25Saturation · function · L328-L328 — bm25Saturation = (f, len, media)
+- SectionIndex · class · L330-L1116 — class SectionIndex
+- constructor · method · L331-L345 — constructor(api, config, log = () => {})
+- start · method · L348-L366 — start()
+- tryRefresh · function · L349-L359 — tryRefresh = async delayMs
+- stop · method · L368-L371 — stop()
+- listAll · method · L375-L384 — async listAll(path, max = Infinity)
+- clearAll · method · L386-L391 — clearAll(code)
+- chapterName · method · L393-L395 — chapterName(id)
+- indexPage · method · L397-L441 — indexPage(full)
+- pagesWith · method · L444-L455 — pagesWith(texts, exceptId)
+- flat · function · L445-L445 — flat = s
+- rebuildPostings · method · L458-L490 — rebuildPostings()
+- record · function · L471-L475 — record = t
+- upsertChapter · method · L493-L498 — upsertChapter(ch)
+- removePage · method · L501-L504 — removePage(id)
+- upsertPage · method · L506-L515 — upsertPage(full)
+- loadNames · method · L517-L527 — async loadNames()
+- hasChanged · method · L529-L538 — hasChanged(p)
+- reloadPage · method · L540-L551 — async reloadPage(id)
+- refresh · method · L553-L605 — async refresh()
+- hasEmbeddings · method · L608-L610 — get hasEmbeddings()
+- semanticReady · method · L611-L613 — get semanticReady()
+- refreshEmbeddings · method · L615-L631 — async refreshEmbeddings()
+- postJson · method · L634-L662 — async postJson(url, apiKey, body, signal, timeoutMs)
+- embed · method · L664-L682 — async embed(texts, signal)
+- docText · method · L685-L694 — docText({p, c})
+- cacheKey · method · L696-L698 — cacheKey(text)
+- loadCache · method · L700-L712 — loadCache()
+- saveCache · method · L715-L724 — saveCache(liveKeys)
+- embedBatch · method · L727-L739 — async embedBatch(batch)
+- embedMissing · method · L742-L747 — embedMissing()
+- embedPending · method · L749-L771 — async embedPending()
+- corrections · method · L774-L789 — corrections(query)
+- lexical · method · L792-L816 — lexical(query, book_id)
+- semantic · method · L818-L828 — async semantic(query, book_id, signal)
+- waitUntilReady · method · L831-L845 — async waitUntilReady(signal)
+- trySemantic · method · L848-L857 — async trySemantic(query, book_id, signal)
+- boostIdentifiers · method · L860-L869 — boostIdentifiers(query, book_id, scale, addScore)
+- boostTitles · method · L872-L882 — boostTitles(query, book_id, scale, addScore)
+- selectResults · method · L885-L918 — selectResults(ranked, limit)
+- hiddenSections · method · L925-L946 — hiddenSections(query, results)
+- has · function · L927-L927 — has = (c, t)
+- hits · function · L929-L929 — hits = r
+- search · method · L948-L1015 — async search(query, {limit = 6, book_id, signal} = {})
+- addScore · function · L961-L961 — addScore = (x, s)
+- place · function · L964-L964 — place = (x, rank)
+- uncoveredIdentifiers · method · L1021-L1026 — uncoveredIdentifiers(query, corrected)
+- appears · method · L1032-L1038 — appears(stemmed, corrected = [])
+- restDocumented · method · L1045-L1053 — restDocumented(query, absentWords, isName)
+- unknownStems · method · L1056-L1060 — unknownStems(text)
+- absentWords · method · L1063-L1068 — absentWords(query, corrected = [])
+- uncoveredTopics · method · L1076-L1090 — uncoveredTopics(query, corrected = [])
+- has · function · L1081-L1081 — has = (p, t)
+- rerank · method · L1092-L1115 — async rerank(query, candidates, signal)
+- scoreOf · function · L1107-L1107 — scoreOf = r

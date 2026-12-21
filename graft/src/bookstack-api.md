@@ -1,0 +1,30 @@
+# src/bookstack-api.mjs
+
+- errorCodeFor · function · L26-L26 — errorCodeFor = status
+- Limiter · class · L33-L89 — class Limiter
+- constructor · method · L39-L43 — constructor(max, capacity)
+- run · method · L45-L56 — async run(fn, signal, background = false)
+- tryAcquire · method · L58-L64 — tryAcquire(background)
+- dispatchQueued · method · L66-L69 — dispatchQueued()
+- waitForSlot · method · L71-L88 — waitForSlot(signal, background)
+- grant · function · L76-L79 — grant = ()
+- cancel · function · L80-L84 — cancel = ()
+- RateLimitBudget · class · L96-L110 — class RateLimitBudget
+- update · method · L99-L105 — update(headers, status, now = Date.now())
+- wait · method · L107-L109 — async wait(signal)
+- retryDelay · function · L113-L118 — function retryDelay(header, attempt, now = Date.now())
+- createDispatcher · function · L121-L138 — function createDispatcher({bookstack_ca_file, proxy_url, proxy_authorization})
+- auxiliaryFetch · function · L141-L145 — function auxiliaryFetch({bookstack_ca_file})
+- readBody · function · L148-L173 — async function readBody(response, maxBytes, signal, what = 'BookStack')
+- tooLarge · function · L149-L149 — tooLarge = ()
+- parseJson · function · L175-L181 — function parseJson(text)
+- networkFailureReason · function · L184-L195 — function networkFailureReason(error)
+- BookStackApi · class · L197-L327 — class BookStackApi
+- constructor · method · L198-L204 — constructor(config, {fetchImpl} = {})
+- close · method · L206-L208 — async close()
+- headers · method · L210-L212 — headers(accept)
+- withDeadline · method · L215-L218 — withDeadline(signal, ms)
+- uploadImage · method · L221-L228 — async uploadImage({page_id, name, data, type}, options)
+- send · method · L231-L261 — async send(method, path, body, options = {})
+- get · method · L264-L298 — async get(path, params = {}, options = {})
+- fetchOnce · method · L300-L326 — async fetchOnce(url, options, signalTotal)

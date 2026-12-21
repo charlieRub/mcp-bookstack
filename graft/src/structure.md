@@ -1,0 +1,21 @@
+# src/structure.mjs
+
+- short · function · L18-L23 — short = (s, n)
+- waitFor · function · L25-L33 — waitFor = (promise, signal)
+- stop · function · L29-L29 — stop = ()
+- WikiStructure · class · L35-L322 — class WikiStructure
+- constructor · method · L36-L38 — constructor(api, config, index = null)
+- invalidate · method · L41-L45 — invalidate()
+- listAll · method · L47-L58 — async listAll(path, signal)
+- load · method · L64-L106 — async load(signal)
+- scope · method · L113-L137 — async scope(signal, {fresh = false} = {})
+- canWriteBook · method · L139-L142 — async canWriteBook(bookId, signal, opts)
+- canWriteShelf · method · L144-L147 — async canWriteShelf(shelfId, signal)
+- map · method · L154-L171 — async map({topic, book_id, shelf_id} = {}, signal)
+- buildMap · method · L173-L251 — buildMap({shelves, books, chapters, truncated}, sc, pages, {related, book_id, shelf_id, compact})
+- titles · function · L182-L185 — titles = (list, filter)
+- bookNode · function · L186-L209 — bookNode = b
+- indexState · method · L254-L259 — indexState()
+- pagesByBook · method · L262-L272 — pagesByBook()
+- related · method · L275-L297 — async related(topic, {shelves, books, chapters}, signal)
+- findShelf · method · L300-L321 — async findShelf({shelf_id, shelf_name}, signal)

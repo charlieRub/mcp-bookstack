@@ -1,0 +1,32 @@
+# src/service.mjs
+
+- listShape · function · L16-L22 — function listShape(value)
+- detailShape · function · L24-L28 — function detailShape(value)
+- pageSlice · function · L30-L42 — function pageSlice(content, offset, limit)
+- matchTerms · function · L49-L58 — function matchTerms(q)
+- matchingLines · function · L60-L76 — function matchingLines(text, terms, max = 3)
+- stem · function · L61-L61 — stem = w
+- imagesOf · function · L82-L95 — function imagesOf(images, content, {content_offset, content_returned_chars, content_truncated}, maxChars)
+- safeDecode · function · L96-L102 — safeDecode = s
+- WikiService · class · L104-L664 — class WikiService
+- constructor · method · L105-L110 — constructor(api, config, index, structure = new WikiStructure(api, config, index))
+- url · method · L112-L132 — url(item, kind)
+- compact · method · L135-L160 — compact(item, kind, {full = false} = {})
+- locationOf · method · L163-L167 — locationOf({book_id, chapter_id})
+- readPages · method · L170-L184 — async readPages({ids, format, limit = this.config.default_read_limit ?? 20000}, signal)
+- readPage · method · L186-L297 — async readPage( {id, format = 'markdown', offset = 0, limit = 20000, maxOutput = this.config.max_output_chars * 0.95}, signal, )
+- headingsFromHtml · function · L229-L232 — headingsFromHtml = ()
+- build · function · L238-L288 — build = slice
+- relatedPages · method · L304-L337 — relatedPages(page, text)
+- add · function · L306-L306 — add = (key, value)
+- entry · function · L309-L313 — entry = id
+- image · method · L339-L341 — async image({page_id, index}, signal)
+- list · method · L343-L372 — async list({kind, offset = 0, count = 25, book_id, chapter_id}, signal)
+- container · method · L374-L388 — async container({kind, id, offset = 0, count = 25}, signal)
+- search · method · L391-L414 — async search({query, mode = 'assisted', kind = 'page', limit = 10, offset = 0, book_id}, signal)
+- nativeSearch · function · L392-L392 — nativeSearch = mode
+- searchIndex · method · L416-L538 — async searchIndex({query, limit, book_id, aviso: notice}, signal, nativeSearch)
+- debugLog · method · L541-L543 — debugLog(details)
+- searchBookStack · method · L545-L634 — async searchBookStack({query, mode = 'assisted', kind = 'page', limit = 10, offset = 0, book_id}, signal)
+- recent · method · L636-L652 — async recent({days = 30, offset = 0, count = 20}, signal)
+- health · method · L654-L663 — async health(signal)

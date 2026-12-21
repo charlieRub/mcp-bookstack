@@ -1,0 +1,35 @@
+# test/stress.mjs
+
+- azar · function · L21-L26 — azar = ()
+- entero · function · L27-L27 — entero = n
+- uno · function · L28-L28 — uno = xs
+- prob · function · L29-L29 — prob = p
+- comprobar · function · L35-L44 — comprobar = (ok, regla, detalle)
+- apartado · function · L45-L45 — apartado = n
+- bookstack · function · L48-L99 — async function bookstack()
+- alta · function · L51-L55 — alta = (mapa, d)
+- tabla · function · L122-L126 — tabla = ()
+- documento · function · L127-L135 — function documento()
+- trozoMd · function · L136-L144 — trozoMd = ()
+- operacion · function · L145-L161 — operacion = ()
+- contenidas · function · L163-L167 — contenidas = (a, b)
+- lineas · function · L168-L172 — lineas = md
+- codigoAbierto · function · L173-L173 — codigoAbierto = md
+- ver · function · L192-L192 — ver = ()
+- ver · function · L242-L242 — ver = ()
+- datos · function · L250-L250 — datos = ls
+- porNivel · function · L261-L261 — porNivel = ls
+- ver · function · L342-L353 — ver = ()
+- rep · function · L374-L374 — rep = (s, n = N)
+- medir · function · L401-L410 — medir = async (que, fn)
+- completa · function · L454-L459 — completa = d
+- cruda · function · L460-L472 — cruda = (texto, ms = 3000)
+- peticion · function · L473-L479 — peticion = ( cuerpo, {metodo = 'POST', ruta = '/mcp', host = 'mcp.prueba', auth = `Bearer ${BEARER}`, extra = ''} = {}, )
+- codigo · function · L480-L480 — codigo = r
+- llamada · function · L481-L482 — llamada = (name, args)
+- cliente · function · L617-L626 — cliente = async usuario
+- hostFijo · function · L628-L638 — async function hostFijo(url, init)
+- rafaga · function · L640-L656 — rafaga = async n
+- memoria · function · L658-L662 — memoria = ()
+- usar · function · L679-L679 — usar = async (c, name, args)
+- med · function · L717-L717 — med = xs
