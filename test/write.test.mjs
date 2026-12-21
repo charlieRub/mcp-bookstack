@@ -1583,6 +1583,28 @@ Vuelve a la carpeta anterior.
 | 2026-10-01 | Ana | - | Alta | - |
 `;
 
+test('Editor visual: también avisa de las demás páginas que siguen con las órdenes que se quitan', async () => {
+  const api = fakeApi({md: ''});
+  api.page.html =
+    '<h2>Aplicar</h2><p>Reinicia el servicio y comprueba la web.</p><pre><code>service nginx restart</code></pre><h2>Contacto</h2><p>El equipo de sistemas.</p>';
+  const index = {
+    upsertPage() {},
+    pagesWith: (textos, id) => {
+      assert.equal(id, 5);
+      assert.deepEqual(textos, ['service nginx restart']);
+      return [{id: 8, nombre: 'Otra', libro: 'Web', textos}];
+    },
+  };
+  const w = new WriteService(api, cfg(), () => {}, {index: null});
+  w.index = index;
+  const p = await w.proposeUpdate({
+    page_id: 5,
+    operations: [{op: 'replace_text', find: 'service nginx restart', replace: 'systemctl reload nginx'}],
+  });
+  assert.equal(p.formato, 'html');
+  assert.equal(p.tambien_en.paginas[0].url, 'https://wiki.test/link/8');
+});
+
 test('Procedimiento obsoleto por otro más corto: se cambia de una vez, conserva lo demás y dice qué se pierde', async () => {
   const api = fakeApi({md: PASOS});
   const index = {

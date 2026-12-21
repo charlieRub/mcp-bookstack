@@ -56,7 +56,7 @@ Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (
 |---|---|---|---|---|
 | `BOOKSTACK_INDEX` | `index_enabled` | `true` | true / false | Índice propio por secciones, en memoria. Sin él se usa el buscador de BookStack. |
 | `BOOKSTACK_STDIO_INDEX` | `stdio_index` | `false` | true / false | Usa también el índice en modo stdio (cada proceso construye el suyo). |
-| `BOOKSTACK_INDEX_MAX_PAGES` | `index_max_pages` | `5000` | 100–100000 | Páginas como máximo en el índice propio (memoria). Si hay más, se usa el buscador de BookStack y se avisa en el registro. |
+| `BOOKSTACK_INDEX_MAX_PAGES` | `index_max_pages` | `5000` | 100–100000 | Páginas como máximo en el índice propio (memoria). Si hay más, o si no caben en la memoria del proceso, se usa el buscador de BookStack y se avisa en el registro. |
 | `BOOKSTACK_INDEX_REFRESH_S` | `index_refresh_s` | `60` | 30–86400 | Cada cuánto se buscan cambios en BookStack. |
 | `INDEX_BOOK_CONTEXT` | `index_book_context` | `true` | true / false | El nombre del libro y del capítulo cuentan en la búsqueda. |
 | `INDEX_SKIP_META` | `index_skip_meta` | `true` | true / false | No indexa las secciones «Registro de cambios». |

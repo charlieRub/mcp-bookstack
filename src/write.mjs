@@ -50,10 +50,6 @@ const MAX_CHANGES_PER_APPLY = 5; // un «sí» que confirma un cambio repartido 
 // Errores tras los que no se sabe si BookStack llegó a guardar: no se puede repetir a ciegas.
 const UNCERTAIN_ERRORS = new Set(['TIMEOUT', 'UPSTREAM_UNAVAILABLE', 'UPSTREAM_ERROR', 'BAD_RESPONSE']);
 
-/**
- * Nombres que se solapan con uno nuevo: uno contiene al otro, o comparten la mayoría de palabras con significado.
- * Sirve para avisar («ya hay un capítulo VLANs»), nunca para bloquear.
- */
 const STOP = new Set([
   'de',
   'del',
@@ -82,7 +78,6 @@ const wordsOf = s =>
 const addedText = op => op.markdown ?? op.replace ?? (op.row ? op.row.join(' | ') : undefined);
 
 const MAX_DESCRIBED = 12; // cambios que se listan en el formulario
-/** Los cambios de una modificación en palabras, para el formulario de confirmación. */
 /** ![texto](adjunto:2): la captura 2 que la persona ha adjuntado en este chat. */
 const ATTACHMENT = /^adjunto:([1-9]\d{0,2})$/i;
 
@@ -130,6 +125,7 @@ const FORM_NOTICE = /^(Desaparecen|Quita \d+ captura|La numeración|Quedan pasos
 
 const tagList = tags => (tags ?? []).map(({name, value}) => ({name, value}));
 
+/** Los cambios de una modificación en palabras, para el formulario de confirmación. */
 function describeOps(preview) {
   const short = v =>
     `«${shorten(
@@ -163,6 +159,10 @@ function describeOps(preview) {
     : all;
 }
 
+/**
+ * Nombres que se solapan con uno nuevo: uno contiene al otro, o comparten la mayoría de palabras con significado.
+ * Sirve para avisar («ya hay un capítulo VLANs»), nunca para bloquear.
+ */
 export function similarNames(name, items, max = 3) {
   const w = fold(name);
   const mine = new Set(wordsOf(name));
@@ -706,6 +706,24 @@ export class WriteService {
     });
   }
 
+  /** Aviso de las demás páginas que siguen teniendo las órdenes que esta propuesta quita. */
+  alsoIn(analysis, page_id) {
+    const also = this.index?.pagesWith?.(analysis.ordenes_quitadas, page_id) ?? [];
+    if (!also.length) return {};
+    return {
+      tambien_en: {
+        aviso:
+          'Estas otras páginas siguen teniendo órdenes que esta propuesta quita. Díselo a la persona y pregúntale si también hay que cambiarlas.',
+        paginas: also.slice(0, 10).map(p => ({
+          ...p,
+          textos: p.textos.slice(0, 3).map(t => shorten(t, 120)),
+          url: `${this.config.public_url}/link/${p.id}`,
+        })),
+        ...(also.length > 10 ? {y_mas: also.length - 10} : {}),
+      },
+    };
+  }
+
   proposeUpdate(
     {
       page_id,
@@ -948,6 +966,7 @@ export class WriteService {
             'Se conserva el formato HTML nativo del editor visual de BookStack (sin convertir a Markdown).',
           ],
           cambios: preview.map(({nuevo, ...v}) => v),
+          ...this.alsoIn(analysis, page.id),
           ...images.notice,
           caduca_en_segundos: Math.round(this.config.proposal_ttl_ms / 1000),
           modo_prueba: this.config.write_dry_run,
@@ -1074,7 +1093,6 @@ export class WriteService {
           ...personNote(aviso_persona),
         ],
       });
-      const also = this.index?.pagesWith?.(analysis.ordenes_quitadas, page.id) ?? [];
       return {
         aplicado: false,
         estado: 'Propuesta pendiente de confirmación: todavía no se ha guardado nada.',
@@ -1095,20 +1113,7 @@ export class WriteService {
           ? analysis.avisos
           : ['Solo añade contenido; no quita ni cambia nada existente.'],
         cambios: preview.map(({nuevo, ...v}) => v),
-        ...(also.length
-          ? {
-              tambien_en: {
-                aviso:
-                  'Estas otras páginas siguen teniendo órdenes que esta propuesta quita. Díselo a la persona y pregúntale si también hay que cambiarlas.',
-                paginas: also.slice(0, 10).map(p => ({
-                  ...p,
-                  textos: p.textos.slice(0, 3).map(t => shorten(t, 120)),
-                  url: `${this.config.public_url}/link/${p.id}`,
-                })),
-                ...(also.length > 10 ? {y_mas: also.length - 10} : {}),
-              },
-            }
-          : {}),
+        ...this.alsoIn(analysis, page.id),
         ...images.notice,
         ...(converted
           ? {aviso: 'La página está escrita en el editor visual; al aplicar se guardará en Markdown.'}
@@ -1760,9 +1765,11 @@ export class WriteService {
       }));
   }
 
-  /** La propuesta existe, es de esta persona y la persona ha contestado después de verla. */
-  /** verified: la persona aceptó en un formulario del cliente (elicitation); no hace falta que conteste en otro mensaje. */
-  /** chatId: el chat desde el que se aplica (undefined solo al describir el formulario, que no aplica nada). */
+  /**
+   * La propuesta existe, es de esta persona y la persona ha contestado después de verla.
+   * verified: la persona aceptó en un formulario del cliente (elicitation); no hace falta que conteste en otro mensaje.
+   * chatId: el chat desde el que se aplica (undefined solo al describir el formulario, que no aplica nada).
+   */
   confirmable(change_id, owner, messageId, verified = false, chatId = undefined) {
     const p = this.getLiveProposal(change_id, owner);
     // Sin formulario, el «sí» tiene que llegar en el mismo chat donde se enseñó la propuesta.

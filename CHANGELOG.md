@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased fixes (2026-12-21)
+
+- Index memory: the limit only counted pages, so a wiki with dense pages could exhaust the 384 MB heap of the image and crash in a loop. When the index would take more than 80% of the heap it is dropped, BookStack search is used instead and the log (`index_too_large`) explains how to give it more memory.
+- WYSIWYG pages: `tambien_en` now also lists the other pages that still contain the commands (code blocks) a proposal removes.
+
 ## Unreleased security fixes (2026-12-21)
 
 - Active HTML is also detected when split across lines, hidden behind quotes, entities or fake code fences, and in `iframe`, `meta`, `form`, `style`, `link` and `animate`. `replace_text` checks the resulting HTML.

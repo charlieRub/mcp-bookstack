@@ -618,7 +618,9 @@ const cliente = async usuario => {
   const c = new Client({name: 'carga', version: '1'});
   await c.connect(
     new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${puerto}/mcp`), {
-      requestInit: {headers: {Authorization: `Bearer ${BEARER}`, 'X-OpenWebUI-User-Email': usuario}},
+      requestInit: {
+        headers: {Authorization: `Bearer ${BEARER}`, 'X-OpenWebUI-User-Email': usuario, 'X-OpenWebUI-Chat-Id': 'carga'},
+      },
       fetch: hostFijo,
     }),
   );
@@ -628,7 +630,12 @@ const {request} = await import('undici');
 async function hostFijo(url, init) {
   const r = await request(url, {
     method: init.method ?? 'GET',
-    headers: {...Object.fromEntries(new Headers(init.headers)), host: 'mcp.prueba'},
+    // Cada llamada, en un mensaje distinto de la persona: sin eso, el servidor no da por confirmado ningún cambio.
+    headers: {
+      ...Object.fromEntries(new Headers(init.headers)),
+      host: 'mcp.prueba',
+      'x-openwebui-message-id': randomBytes(8).toString('hex'),
+    },
     body: init.body,
   });
   return new Response(r.statusCode === 202 ? null : await r.body.text(), {

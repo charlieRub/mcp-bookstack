@@ -215,7 +215,7 @@ export const OPTION_GROUPS = {
     index_max_pages: [
       'BOOKSTACK_INDEX_MAX_PAGES',
       integer(100, 100000, 5000),
-      'Páginas como máximo en el índice propio (memoria). Si hay más, se usa el buscador de BookStack y se avisa en el registro.',
+      'Páginas como máximo en el índice propio (memoria). Si hay más, o si no caben en la memoria del proceso, se usa el buscador de BookStack y se avisa en el registro.',
     ],
     index_refresh_s: [
       'BOOKSTACK_INDEX_REFRESH_S',

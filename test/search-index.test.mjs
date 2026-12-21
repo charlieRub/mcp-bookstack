@@ -740,6 +740,39 @@ test('Índice: si la wiki supera index_max_pages no se carga en memoria y se avi
   assert.equal(ix.api.calls, 1, 'deja de listar en la primera página de resultados');
 });
 
+test('Índice: si no cabe en la memoria del proceso se vacía y se usa el buscador de BookStack, sin releer la wiki', async () => {
+  const events = [];
+  const pages = {};
+  for (let id = 1; id <= 40; id++)
+    pages[id] = {
+      id,
+      name: `Página ${id}`,
+      book_id: 5,
+      updated_at: 'a',
+      markdown: `# Página ${id}\n\n${`palabra${id} servidor respaldo `.repeat(50)}`,
+    };
+  const api = fakeApi(pages);
+  const ix = new SectionIndex(api, cfg, e => events.push(e));
+  assert.ok(ix.heapBudget > 0 && Number.isFinite(ix.heapBudget));
+  ix.heapBudget = 60_000;
+  await ix.refresh();
+  assert.equal(ix.ready, false);
+  assert.equal(ix.tooLarge, true, 'la búsqueda y el mapa dicen que la wiki supera el índice');
+  assert.equal(ix.pages.size, 0, 'libera lo que había cargado');
+  const aviso = events.find(e => e.event === 'index_too_large');
+  assert.match(aviso.message, /memoria/);
+  assert.equal((await ix.search('servidor')).notReady, true);
+  const leidas = api.calls;
+  assert.ok(leidas < 30, 'se para en cuanto se pasa, sin leer la wiki entera');
+  await ix.refresh();
+  assert.equal(api.calls, leidas + 1, 'el siguiente refresco solo mira cuántas páginas hay');
+  // Con menos páginas de las que cabían, vuelve a intentarlo.
+  for (let id = 4; id <= 40; id++) delete pages[id];
+  await ix.refresh();
+  assert.equal(ix.ready, true);
+  assert.equal(ix.tooLarge, false);
+});
+
 test('Embeddings: una respuesta enorme sin Content-Length se corta y la búsqueda sigue siendo léxica', async () => {
   const realFetch = globalThis.fetch;
   const logs = [];

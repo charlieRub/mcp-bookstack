@@ -13,6 +13,7 @@
 
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
+import {getHeapStatistics} from 'node:v8';
 import {aborted} from './errors.mjs';
 import {auxiliaryFetch, readBody} from './bookstack-api.mjs';
 import {DEFAULTS} from './config.mjs';
@@ -165,7 +166,7 @@ export const extractIdentifiers = q => [
   ),
 ];
 
-// Términos que identifican «de qué» va la pregunta: nombres propios (Salesforce, Salesforce, Exchange).
+// Términos que identifican «de qué» va la pregunta: nombres propios (Salesforce, Exchange).
 const COMMON_WORDS = new Set(
   'como cómo que qué cual cuál donde dónde cuando cuándo quien quién para por con sin una uno unos unas los las del el la en es son hay mi tu su nos me te se yo hola oye vale necesito quiero tengo puedo hacer how what where when which the and for with linux windows server servidor sede norte sur centro'.split(
     ' ',
@@ -279,15 +280,15 @@ function splitLongSection(body) {
   return parts;
 }
 
+// Sin comentarios HTML: ocultos en la página, sus títulos y su texto no pueden ser secciones ni llegar al modelo.
+const pageText = page =>
+  sanitizeForModel(String(page.markdown || htmlToText(page.html, {markHeadings: true})).replace(/\r/g, ''));
 /**
  * Secciones {head, body, parent, section} de una página (o de su texto), en orden. Un título sin texto se omite si
  * solo agrupa los subapartados que lo siguen; si no, es contenido («## VLAN 30: telefonía») y se conserva.
  * parent: título de la sección que la contiene (distingue «SW-07 › Reiniciar un puerto» de «SW-13 › Reiniciar un puerto»).
  * section: número de la sección; los trozos de una sección larga comparten número.
  */
-// Sin comentarios HTML: ocultos en la página, sus títulos y su texto no pueden ser secciones ni llegar al modelo.
-const pageText = page =>
-  sanitizeForModel(String(page.markdown || htmlToText(page.html, {markHeadings: true})).replace(/\r/g, ''));
 export function sectionsOf(page) {
   const lines = (typeof page === 'string' ? page : pageText(page)).split('\n');
   const headingMarks = [{i: -1, text: '', level: 0}, ...listHeadings(lines)];
@@ -385,6 +386,27 @@ function termFrequencies(fields, intern = t => t) {
 /** Parte de BM25 que depende de la sección: satura las repeticiones y compensa la longitud (k1 = 1,2; b = 0,75). */
 const bm25Saturation = (f, len, media) => (f ? (f * 2.2) / (f + 1.2 * (0.25 + (0.75 * len) / media)) : 0);
 
+// Parte del heap de Node que puede ocupar el índice: el resto es para las peticiones, las propuestas y el recolector.
+const HEAP_SHARE = 0.8;
+/** Heap que admite el proceso, en bytes. Según la versión, el límite de V8 suma la generación joven, donde el índice no cabe. */
+function heapLimit() {
+  const options = [process.env.NODE_OPTIONS, ...process.execArgv].join(' ');
+  const mb = Number([...options.matchAll(/--max[-_]old[-_]space[-_]size[= ](\d+)/g)].at(-1)?.[1]);
+  return Math.min(getHeapStatistics().heap_size_limit, mb > 0 ? mb * 2 ** 20 : Infinity);
+}
+/**
+ * Memoria aproximada de una página en el índice, en bytes: texto, frecuencias y listas de sus raíces (las palabras, que se
+ * comparten, van aparte). Se calcula porque el heap en uso incluye basura sin recoger. Contrastado con el heap real: ±10 %.
+ */
+const mapBytes = size => 28 * 2 ** Math.ceil(Math.log2(Math.max(4, size))); // V8 reserva los Map en potencias de dos
+const pageBytes = ({chunks, tf, words, stems}) =>
+  chunks.reduce(
+    (n, {body, tf: own}) =>
+      n + 350 + body.length * (/[^\0-\xff]/.test(body) ? 2 : 1) + mapBytes(own.size) + 9 * (own.size + tf.size),
+    600 + mapBytes(tf.size) + 20 * (words.length + stems.length),
+  );
+const WORD_BYTES = 300; // cada palabra o raíz distinta, con su sitio en los mapas globales
+
 export class SectionIndex {
   constructor(api, config, log = () => {}) {
     this.api = api;
@@ -394,6 +416,7 @@ export class SectionIndex {
     this.books = new Map(); // id → nombre
     this.chapters = new Map(); // id → {name, book_id}
     this.ready = false;
+    this.heapBudget = HEAP_SHARE * heapLimit();
     this.unread = []; // páginas que no se han podido leer: no están en la búsqueda
     this.recentWrites = new Map(); // lo guardado por el asistente durante el refresco en curso: no se pisa con lecturas anteriores
     this.lexicalReady = new Promise(r => {
@@ -456,6 +479,20 @@ export class SectionIndex {
     this.log({event: 'index_revoked', code});
   }
 
+  /** ¿Ocupa el índice más de lo que admite el proceso? Pasarse no da un error: Node muere y se cae también la lectura. */
+  exceedsMemory() {
+    let bytes = WORD_BYTES * this.strings.size;
+    for (const p of this.pages.values()) bytes += p.bytes;
+    return bytes > this.heapBudget;
+  }
+
+  /** Wiki demasiado grande para tenerla en memoria: se vacía el índice y se usa el buscador de BookStack. */
+  giveUp(details) {
+    if (this.ready || this.pages.size) this.clearAll('TOO_LARGE');
+    this.tooLarge = true;
+    this.log({event: 'index_too_large', ...details});
+  }
+
   chapterName(id) {
     return this.chapters.get(id)?.name ?? '';
   }
@@ -489,7 +526,7 @@ export class SectionIndex {
       rich: s.body.length >= 150 && s.body.split('\n').some(isRichLine),
       ids: undefined, // tramos que pueden contener un identificador (identifierRuns), al buscar el primero
     }));
-    this.pages.set(full.id, {
+    const page = {
       updated_at: full.updated_at,
       name: full.name,
       slug: full.slug,
@@ -521,7 +558,9 @@ export class SectionIndex {
       ids: undefined,
       entries: undefined, // sus secciones en el índice (addToIndex)
       seq: undefined, // su orden en el índice
-    });
+    };
+    page.bytes = pageBytes(page);
+    this.pages.set(full.id, page);
   }
 
   /** Otras páginas que contienen alguno de estos textos tal cual (órdenes que una propuesta quita de su página). */
@@ -774,15 +813,9 @@ export class SectionIndex {
     this.recentWrites.clear();
     const t0 = Date.now();
     try {
-      const max = this.config.index_max_pages ?? Infinity;
+      const max = Math.min(this.config.index_max_pages ?? Infinity, this.pagesThatFit ?? Infinity);
       const all = await this.listAll('pages', max);
-      if (!all) {
-        // Demasiado grande para tenerlo en memoria: se deja de listar, se vacía y se usa el buscador de BookStack.
-        if (this.ready || this.pages.size) this.clearAll('TOO_LARGE');
-        this.tooLarge = true;
-        this.log({event: 'index_too_large', max});
-        return;
-      }
+      if (!all) return this.giveUp({max});
       this.tooLarge = false;
       const listed = all.filter(p => !p.draft && !p.template);
       await this.loadNames();
@@ -799,6 +832,15 @@ export class SectionIndex {
         const batch = changed.slice(i, i + 8);
         const ok = await Promise.all(batch.map(p => this.reloadPage(p.id)));
         failed.push(...batch.filter((_, k) => !ok[k]).map(p => p.id));
+        if (this.exceedsMemory()) {
+          // No se vuelve a intentar mientras la wiki no tenga menos páginas: releerla entera en cada refresco la cargaría.
+          this.pagesThatFit = Math.min(this.pages.size, all.length) - 1;
+          return this.giveUp({
+            max: this.pagesThatFit,
+            message:
+              'El índice no cabe en la memoria del proceso: se usa el buscador de BookStack. Para tenerlo, sube la memoria del contenedor (mem_limit) y la de Node (NODE_OPTIONS=--max-old-space-size) y reinicia.',
+          });
+        }
       }
       if (this.stopped) return;
       this.unread = failed.filter(id => visibleIds.has(id) && !this.pages.has(id));
