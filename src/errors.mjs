@@ -16,11 +16,19 @@ export function aborted(signal) {
   if (signal?.aborted) throw new AppError('CANCELLED', 'Operación cancelada.');
 }
 /**
+ * Última barrera del registro: nada escribe credenciales en él, pero si un cambio futuro copiara unas cabeceras, el valor de
+ * X-BookStack-Token y de «Authorization: Token id:secreto» saldría tachado.
+ */
+export const redactTokens = text =>
+  text
+    .replace(/(x-bookstack-token["'\\]{0,4}\s{0,4}[:=,]\s{0,4}["'\\]{0,4})[^\s"'\\]+/gi, '$1[oculto]')
+    .replace(/(\btoken\s{1,4})[^\s"'\\:]{1,500}:[^\s"'\\]+/gi, '$1[oculto]');
+/**
  * Una línea JSON que se puede ver en una terminal: JSON ya escapa los saltos y ESC, pero no los controles de 8 bits (U+009B
  * también abre una secuencia de terminal), los separadores de línea Unicode ni las marcas que invierten el texto.
  */
 export const jsonLine = entry =>
-  JSON.stringify(entry).replace(
+  redactTokens(JSON.stringify(entry)).replace(
     /[\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
     c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
   ) + '\n';

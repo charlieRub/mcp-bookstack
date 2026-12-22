@@ -1,4 +1,3 @@
-import {countMisses} from './proposal-store.mjs';
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import {
@@ -19,6 +18,8 @@ import {findSecret} from './secrets.mjs';
 import {MAX_IMAGES} from './images.mjs';
 import {stripInvisible} from './text.mjs';
 import {inList, normalizeEmail} from './config.mjs';
+import {countMisses, createProposalStore} from './proposal-store.mjs';
+import {TOKEN_HEADER, UserSessions} from './user-tokens.mjs';
 import {AppError, jsonLine, writeLog, publicError} from './errors.mjs';
 
 const id = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
@@ -60,6 +61,8 @@ const TOOL_TITLES = {
   report_missing_doc: 'Registrar un hueco de documentación',
 };
 
+// No miran el índice: no hace falta saber qué páginas ve la persona.
+const WITHOUT_INDEX = new Set(['health', 'get_image', 'report_missing_doc', 'apply_change', 'resources/list']);
 const WRITE_TOOLS = ['propose_page_update', 'propose_new_page', 'propose_delete_page', 'apply_change'];
 // Resultados de apply_change en los que sí se guardó algo, o no se sabe: su mensaje ya explica qué hacer.
 const UNCERTAIN_RESULTS = ['UNCERTAIN', 'PARTIAL'];
@@ -129,9 +132,10 @@ export function createServer(
   {
     audit = writeLog,
     api = new BookStackApi(config),
-    store,
+    store = createProposalStore(),
     index,
     structure = new WikiStructure(api, config, index),
+    users = new UserSessions(config, {api, index, audit}),
   } = {},
 ) {
   // Con ENABLE_FORWARD_USER_INFO_HEADERS, Open WebUI dice quién pregunta, en qué chat y en qué mensaje.
@@ -156,7 +160,15 @@ export function createServer(
     }
   };
 
-  const service = new WikiService(api, config, index, structure);
+  // Con el token común. Quien trae el suyo recibe otro igual, hecho con su cuenta de BookStack (openAccess).
+  const shared = {api, index, structure, service: new WikiService(api, config, index, structure)};
+  /** Con qué cuenta de BookStack se atiende la petición: todo lo que lee o escribe una herramienta sale de aquí. */
+  async function openAccess(name, ctx, signal) {
+    // Entera y sin recortar: un token cortado sería otro token.
+    const personal = users.resolve(ctx?.http?.req?.headers?.get?.(TOKEN_HEADER)?.trim(), userOf(ctx));
+    if (!personal) return shared;
+    return {...(await personal.session.open(signal, !WITHOUT_INDEX.has(name))), source: personal.source};
+  }
   const server = new McpServer(
     {name: 'mcp-bookstack', version: VERSION},
     {
@@ -204,12 +216,11 @@ export function createServer(
 
   // Freno para modelos que buscan sinónimos sin fin de algo que no está documentado. Se cuenta por mensaje de la
   // persona (o por chat si no llega): a la 3.ª búsqueda seguida sin cobertura la pista lo dice. Los resultados se dan siempre.
-  const searchMisses = store?.searchMisses ?? new Map();
-  const proposalRepeats = store?.proposalRepeats ?? new Map();
+  const {searchMisses, proposalRepeats} = store;
   // Si una búsqueda ya dijo que una parte de la pregunta no está documentada, buscar esa parte con otras palabras
   // en el mismo mensaje cuenta como búsqueda sin cobertura (y entra en el freno de abajo).
-  const knownGaps = store?.knownGaps ?? new Map();
-  function rememberGaps(ctx, query, data) {
+  const knownGaps = store.knownGaps;
+  function rememberGaps(ctx, query, data, index) {
     const turn = header(ctx, 'x-openwebui-message-id') || header(ctx, 'x-openwebui-chat-id');
     if (!turn || !index || !data) return;
     const key = `${userOf(ctx)}|${turn}`;
@@ -245,7 +256,7 @@ export function createServer(
 
   // Si una búsqueda no trae nada que no haya salido ya en este mensaje, se dice. Es un dato, no un límite: el modelo busca
   // cuanto quiera y los resultados se dan siempre enteros.
-  const seenResults = store?.seenResults ?? new Map();
+  const seenResults = store.seenResults;
   function noteSameResults(ctx, data) {
     const turn = header(ctx, 'x-openwebui-message-id');
     if (!turn || !Array.isArray(data?.results)) return;
@@ -276,14 +287,15 @@ export function createServer(
     const deadline = AbortSignal.timeout(config.operation_timeout_ms);
     const clientSignal = contextSignal(ctx);
     const signal = clientSignal ? AbortSignal.any([clientSignal, deadline]) : deadline;
-    let envelope;
+    let envelope, access;
     try {
       if (!inList(config.allowed_users, userOf(ctx)))
         throw new AppError(
           'USER_NOT_ALLOWED',
           'Esta persona no está autorizada a usar la documentación desde el chat. Díselo y que lo pida al administrador. No lo intentes con otra herramienta.',
         );
-      let data = await fn(signal);
+      access = await openAccess(name, ctx, signal);
+      let data = await fn(signal, access);
       // Títulos, secciones y textos alternativos también pueden traer caracteres invisibles con instrucciones escondidas.
       if (data && !data[INPUT]) data = JSON.parse(stripInvisible(JSON.stringify(data)));
       if (JSON.stringify(data).length > config.max_output_chars) {
@@ -335,6 +347,7 @@ export function createServer(
         ...(n !== undefined ? {resultados: n} : {}),
         ...(d?.cobertura ? {cobertura: d.cobertura.estado} : {}),
         ...(user ? {usuario: user} : {}),
+        ...(access?.source ? {token_personal: access.source} : {}),
         ...(d?.change_id ? {change_id: d.change_id} : {}), // enlaza propuesta → bookstack_write
         ...(shape ? {forma: shape} : {}),
       });
@@ -342,14 +355,22 @@ export function createServer(
     return envelope;
   }
 
-  /** Registra una herramienta. fn(args, signal, ctx, adjuntos) devuelve los datos; en adjuntos puede añadir bloques (imágenes). */
+  /**
+   * Registra una herramienta. fn(args, signal, access, ctx, adjuntos) devuelve los datos; access es la cuenta de BookStack
+   * de esta petición y en adjuntos puede añadir bloques (imágenes).
+   */
   function addTool(name, description, inputSchema, fn, {annotations = ro, forma: shape} = {}) {
     server.registerTool(
       name,
       {title: TOOL_TITLES[name], description, inputSchema, outputSchema: output, annotations},
       async (args, ctx) => {
         const attachments = [];
-        const result = await operation(name, ctx, signal => fn(args, signal, ctx, attachments), shape?.(args));
+        const result = await operation(
+          name,
+          ctx,
+          (signal, access) => fn(args, signal, access, ctx, attachments),
+          shape?.(args),
+        );
         if (result.ok && result.data?.[INPUT]) return result.data[INPUT]; // el cliente pide un dato a la persona y repite
         return {
           isError: !result.ok,
@@ -381,9 +402,9 @@ export function createServer(
         a => !a.book_id || ['page', 'chapter', 'all'].includes(a.kind),
         'El libro solo contiene páginas y capítulos',
       ),
-    async (a, s, ctx) => {
+    async (a, s, {service, index}, ctx) => {
       const data = await service.search(a, s);
-      rememberGaps(ctx, a.query, data);
+      rememberGaps(ctx, a.query, data, index);
       noteSameResults(ctx, data);
       return data;
     },
@@ -408,7 +429,7 @@ export function createServer(
       })
       .strict()
       .refine(a => a.id || a.page_id || a.ids, 'Indica id (el ID numérico de la página que devuelve search)'),
-    (a, s) => {
+    (a, s, {service}) => {
       const ids = [
         ...new Set(
           [a.id, a.page_id, a.ids]
@@ -443,7 +464,7 @@ export function createServer(
           motivo: z.enum(['no_encontrado', 'incompleto', 'desactualizado', 'contradictorio']).default('no_encontrado'),
         })
         .strict(),
-      (args, _signal, ctx) => {
+      (args, _signal, _access, ctx) => {
         // El secreto se comprueba ANTES de contar el intento: un intento rechazado no debe hacer pasar por «ya registrado» al siguiente.
         if (findSecret([args.tema, ...(args.terminos ?? [])].join(' ')))
           throw new AppError('SECRET_DETECTED', 'El hueco parece contener un secreto; descríbelo sin él.');
@@ -475,7 +496,7 @@ export function createServer(
             .default(0),
         })
         .strict(),
-      async (args, signal, _ctx, attachments) => {
+      async (args, signal, {service}, _ctx, attachments) => {
         const {meta, data, mimeType} = await imageSlots.run(() => service.image(args, signal), signal);
         attachments.push({type: 'image', data: data.toString('base64'), mimeType});
         return {
@@ -503,14 +524,14 @@ export function createServer(
         a => (!a.book_id || ['chapters', 'pages'].includes(a.kind)) && (!a.chapter_id || a.kind === 'pages'),
         'Filtro incompatible con el tipo',
       ),
-    (a, s) => service.list(a, s),
+    (a, s, {service}) => service.list(a, s),
   );
 
   tool(
     'read_container',
     'Lee metadatos y estructura inmediata de un estante, libro o capítulo. Pagina los hijos; para el contenido de páginas usa read_page.',
     z.object({kind: z.enum(['shelf', 'book', 'chapter']), id, offset, count}).strict(),
-    (a, s) => service.container(a, s),
+    (a, s, {service}) => service.container(a, s),
   );
 
   tool(
@@ -529,25 +550,35 @@ export function createServer(
         shelf_id: id.optional().describe('Estante que desplegar entero (en wikis grandes el mapa sale resumido)'),
       })
       .strict(),
-    (a, s) => structure.map(a, s),
+    (a, s, {structure}) => structure.map(a, s),
   );
 
   tool(
     'recent_changes',
     'Páginas actualizadas recientemente, ordenadas antes de paginar. No representa el historial de todas las modificaciones.',
     z.object({days: z.number().int().min(1).max(365).default(30), offset, count}).strict(),
-    (a, s) => service.recent(a, s),
+    (a, s, {service}) => service.recent(a, s),
   );
 
   tool(
     'health',
     'Verifica autenticación real contra BookStack con una lectura mínima. Negociar MCP por sí solo no verifica el token.',
     z.object({}).strict(),
-    (_, s) => service.health(s),
+    (_, s, {service}) => service.health(s),
   );
 
   if (config.write_enabled) {
-    const writer = new WriteService(api, config, audit, {store, index, structure});
+    const sharedWriter = new WriteService(api, config, audit, {store, index, structure});
+    // Con token personal, BookStack comprueba los permisos de esa cuenta y firma con ella las revisiones.
+    const writerFor = access =>
+      access === shared
+        ? sharedWriter
+        : new WriteService(access.api, config, audit, {
+            store,
+            index: access.writeIndex,
+            structure: access.structure,
+            credential: access.credential,
+          });
     const rw = {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false};
     // Solo metadatos: qué operaciones, cuántas líneas y columnas de tabla; nunca texto, títulos ni valores.
     const writeShape = a => {
@@ -584,13 +615,14 @@ export function createServer(
       };
     };
 
-    // Cada propuesta queda ligada a la persona que la pide: sin identidad, en red no se escribe.
+    // Cada propuesta queda ligada a la persona que la pide: sin identidad, en red no se escribe. fn(writer, args, signal,
+    // owner, origin, ctx).
     const wtool = (name, description, inputSchema, annotations, fn) =>
       addTool(
         name,
         description,
         inputSchema,
-        async (args, signal, ctx) => {
+        async (args, signal, access, ctx) => {
           const owner = userOf(ctx) || null;
           if (ctx?.http && !owner) {
             throw new AppError(
@@ -620,7 +652,8 @@ export function createServer(
               'Este chat no muestra formularios de confirmación ni dice en qué chat y mensaje está, así que no se puede comprobar que la persona ha contestado: no se escribe. Open WebUI debe tener ENABLE_FORWARD_USER_INFO_HEADERS=true. La consulta sí funciona.',
             );
           const origin = originOf(ctx);
-          const result = await fn(args, signal, owner, origin, ctx);
+          const writer = writerFor(access);
+          const result = await fn(writer, args, signal, owner, origin, ctx);
           if (result?.change_id && result.aplicado === false && formAvailable(ctx))
             result.siguiente_paso =
               'Enseña primero la propuesta completa en el chat (texto o cambios exactos) y termina tu respuesta para que la persona pueda leerla con calma. Cuando responda que sí en su siguiente mensaje, llama a apply_change con este change_id y confirmed=true: entonces este cliente mostrará el formulario de confirmación para aceptarlo o rechazarlo.';
@@ -804,7 +837,7 @@ export function createServer(
         })
         .strict(),
       proposal,
-      ({deshacer, ...a}, ...requester) => {
+      (writer, {deshacer, ...a}, ...requester) => {
         if (!deshacer) return writer.proposeUpdate(a, ...requester);
         if (a.operations.length || a.name || a.tags || a.chapter_id || a.chapter_name)
           throw new AppError(
@@ -869,7 +902,7 @@ export function createServer(
           'markdown es obligatorio al crear una página',
         ),
       proposal,
-      ({kind, ticket, ...a}, ...requester) => {
+      (writer, {kind, ticket, ...a}, ...requester) => {
         // Nunca se descarta en silencio el texto que iba dentro de un libro o un capítulo nuevo.
         if (kind !== 'page' && a.markdown?.trim())
           throw new AppError(
@@ -931,7 +964,7 @@ export function createServer(
           })
           .strict(),
         proposal,
-        (a, ...requester) => writer.proposeDeletePage(a, ...requester),
+        (writer, a, ...requester) => writer.proposeDeletePage(a, ...requester),
       );
     }
 
@@ -945,7 +978,7 @@ export function createServer(
         })
         .strict(),
       rw,
-      async (a, signal, owner, origin, ctx) => {
+      async (writer, a, signal, owner, origin, ctx) => {
         if (!formAvailable(ctx)) return writer.applyChanges(a, signal, owner, origin);
         // La persona confirma en un formulario del cliente: el modelo no puede rellenarlo por ella.
         const normIds = [
@@ -1035,7 +1068,7 @@ export function createServer(
       ) {
         throw new ProtocolError(-32602, 'ID u offset de recurso inválido.');
       }
-      const result = await operation('resources/read', ctx, s =>
+      const result = await operation('resources/read', ctx, (s, {service}) =>
         service.readPage({id: Number(pageId), offset: Number(value), limit: 6000}, s),
       );
       if (!result.ok) {
@@ -1086,7 +1119,7 @@ export function createServer(
           throw new ProtocolError(-32602, 'Cursor de recurso inválido.');
         }
       }
-      const result = await operation('resources/list', ctx, s =>
+      const result = await operation('resources/list', ctx, (s, {service}) =>
         service.list({kind: 'pages', offset: start, count: 100}, s),
       );
       if (!result.ok) throw new ProtocolError(-32603, `${result.error.code}: ${result.error.message}`);

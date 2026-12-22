@@ -350,7 +350,9 @@ export class WikiService {
         if (id && id !== page.id) add(id, entry(id));
       }
     }
-    return [...out.values()];
+    // Con token personal, las que esa cuenta no ve se callan: aunque el texto las enlace, no podría abrirlas.
+    const known = this.api.personal && this.index ? new Set([...indexed.keys(), ...this.index.unread]) : null;
+    return [...out.values()].filter(x => !known || !x.id || known.has(x.id));
   }
 
   async image({page_id, index}, signal) {
@@ -681,7 +683,9 @@ export class WikiService {
       api_authenticated: true,
       visible_books: data.total,
       mode: this.config.write_enabled ? 'read-write' : 'read-only',
-      identity: 'Una identidad de BookStack por proceso; no se presupone SSO.',
+      identity: this.api.personal
+        ? 'Token personal: BookStack aplica los permisos de la cuenta de esta persona.'
+        : 'Una identidad de BookStack por proceso; no se presupone SSO.',
     };
   }
 }

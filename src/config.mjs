@@ -79,6 +79,16 @@ export const inList = (list, email) => {
   );
 };
 
+const STRICT = 'BOOKSTACK_REQUIRE_USER_TOKEN';
+/** Forma de un token de BookStack escrito como «id:secreto». Devuelve null si no es válido: el valor nunca va en un error. */
+export function parseToken(value) {
+  const [token_id, token_secret, ...rest] = typeof value === 'string' ? value.split(':') : [];
+  const valid = !rest.length && credential(500).zod.safeParse(token_id).success;
+  return valid && credential(1000).zod.safeParse(token_secret).success ? {token_id, token_secret} : null;
+}
+/** ¿Puede haber personas con su propio token de BookStack? */
+export const hasUserTokens = config => Boolean(config.allow_user_token_header || config.user_tokens_file);
+
 // clave: [variable de entorno, tipo, explicación]
 export const OPTION_GROUPS = {
   'Conexión con BookStack': {
@@ -88,8 +98,12 @@ export const OPTION_GROUPS = {
       url(),
       'URL que abren los navegadores (enlaces e imágenes). Si falta, la misma.',
     ],
-    token_id: ['BOOKSTACK_TOKEN_ID', {...credential(500), required: true}, 'ID del token de API.'],
-    token_secret: ['BOOKSTACK_TOKEN_SECRET', {...credential(1000), required: true}, 'Secreto del token de API.'],
+    token_id: ['BOOKSTACK_TOKEN_ID', {...credential(500), requiredUnless: STRICT}, 'ID del token de API.'],
+    token_secret: [
+      'BOOKSTACK_TOKEN_SECRET',
+      {...credential(1000), requiredUnless: STRICT},
+      'Secreto del token de API.',
+    ],
     bookstack_ca_file: ['BOOKSTACK_CA_FILE', text(500), 'CA corporativa (.pem) si el certificado es interno.'],
     allow_http: [
       'BOOKSTACK_ALLOW_HTTP',
@@ -101,6 +115,23 @@ export const OPTION_GROUPS = {
       'BOOKSTACK_PROXY_AUTHORIZATION',
       {...secret(2000), zod: secret(2000).zod.min(1)},
       'Cabecera de autorización del proxy.',
+    ],
+  },
+  'Token de BookStack por persona (opcional)': {
+    allow_user_token_header: [
+      'BOOKSTACK_ALLOW_USER_TOKEN_HEADER',
+      boolean(false),
+      'Acepta en cada petición la cabecera X-BookStack-Token: <token_id>:<token_secret>. BookStack aplica los permisos de esa cuenta, también al leer y buscar. Si es false, la cabecera se ignora.',
+    ],
+    user_tokens_file: [
+      'BOOKSTACK_USER_TOKENS_FILE',
+      text(500),
+      'JSON con permisos 600 que asigna a cada correo su token: {"ana@example.com": "id:secreto"}, o {"token_id", "token_secret"} como valor. La persona se identifica por X-OpenWebUI-User-Email. Se relee solo al cambiar.',
+    ],
+    require_user_token: [
+      STRICT,
+      boolean(false),
+      'Exige un token personal: sin él, la petición se rechaza (USER_TOKEN_REQUIRED) y nunca se usa el token común, que pasa a ser opcional (si se da, solo sirve para construir el índice).',
     ],
   },
   'Permisos y escritura': {
@@ -412,6 +443,13 @@ export function validateConfig(input) {
   const result = schema.safeParse(input);
   if (!result.success) fail(`Configuración inválida. ${explainIssues(result.error.issues)}.`);
   const config = result.data;
+  const missing = ['token_id', 'token_secret'].filter(k => !config[k]);
+  if (missing.length && !(config.require_user_token && missing.length === 2))
+    fail(`Configuración inválida. ${explainIssues(missing.map(k => ({path: [k]})))}.`);
+  if (config.require_user_token && !hasUserTokens(config))
+    fail(
+      `${STRICT} necesita una forma de recibir los tokens: BOOKSTACK_ALLOW_USER_TOKEN_HEADER=true o BOOKSTACK_USER_TOKENS_FILE.`,
+    );
   if (config.proxy_url) {
     const proxy = new URL(config.proxy_url);
     if (

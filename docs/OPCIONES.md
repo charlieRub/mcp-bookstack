@@ -2,7 +2,7 @@
 
 > Generado por `npm run docs:options` desde `src/config.mjs`. No lo edites a mano: un test comprueba que coincide.
 
-Hay 70 opciones, pero solo **tres son obligatorias**: `BOOKSTACK_URL`, `BOOKSTACK_TOKEN_ID` y `BOOKSTACK_TOKEN_SECRET`. Los demás valores por defecto son los que mejor resultado dieron en las pruebas.
+Hay 73 opciones, pero solo **tres son obligatorias**: `BOOKSTACK_URL`, `BOOKSTACK_TOKEN_ID` y `BOOKSTACK_TOKEN_SECRET` (las dos últimas, no si se exige un token por persona). Los demás valores por defecto son los que mejor resultado dieron en las pruebas.
 
 Se pueden dar como variables de entorno o en un JSON con permisos 600 (`BOOKSTACK_CONFIG_FILE`) usando el nombre de la columna «En el JSON». Si están en los dos sitios, gana la variable.
 
@@ -14,12 +14,20 @@ Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (
 |---|---|---|---|---|
 | `BOOKSTACK_URL` | `base_url` | **obligatoria** | URL | Raíz de BookStack, sin /api. HTTPS salvo localhost. |
 | `BOOKSTACK_PUBLIC_URL` | `public_url` | — | URL | URL que abren los navegadores (enlaces e imágenes). Si falta, la misma. |
-| `BOOKSTACK_TOKEN_ID` | `token_id` | **obligatoria** | sin espacios, tildes ni «:» | ID del token de API. |
-| `BOOKSTACK_TOKEN_SECRET` | `token_secret` | **obligatoria** | sin espacios, tildes ni «:» | Secreto del token de API. |
+| `BOOKSTACK_TOKEN_ID` | `token_id` | **obligatoria** salvo con `BOOKSTACK_REQUIRE_USER_TOKEN` | sin espacios, tildes ni «:» | ID del token de API. |
+| `BOOKSTACK_TOKEN_SECRET` | `token_secret` | **obligatoria** salvo con `BOOKSTACK_REQUIRE_USER_TOKEN` | sin espacios, tildes ni «:» | Secreto del token de API. |
 | `BOOKSTACK_CA_FILE` | `bookstack_ca_file` | — | hasta 500 caracteres | CA corporativa (.pem) si el certificado es interno. |
 | `BOOKSTACK_ALLOW_HTTP` | `allow_http` | `false` | true / false | Permite HTTP sin cifrar hacia un equipo remoto. Solo laboratorio. |
 | `BOOKSTACK_PROXY_URL` | `proxy_url` | — | URL | Proxy CONNECT para llegar a BookStack, sin credenciales en la URL. |
 | `BOOKSTACK_PROXY_AUTHORIZATION` | `proxy_authorization` | — | hasta 2000 caracteres, sin tildes ni saltos de línea | Cabecera de autorización del proxy. |
+
+## Token de BookStack por persona (opcional)
+
+| Variable | En el JSON | Por defecto | Valores | Para qué sirve |
+|---|---|---|---|---|
+| `BOOKSTACK_ALLOW_USER_TOKEN_HEADER` | `allow_user_token_header` | `false` | true / false | Acepta en cada petición la cabecera X-BookStack-Token: <token_id>:<token_secret>. BookStack aplica los permisos de esa cuenta, también al leer y buscar. Si es false, la cabecera se ignora. |
+| `BOOKSTACK_USER_TOKENS_FILE` | `user_tokens_file` | — | hasta 500 caracteres | JSON con permisos 600 que asigna a cada correo su token: {"ana@example.com": "id:secreto"}, o {"token_id", "token_secret"} como valor. La persona se identifica por X-OpenWebUI-User-Email. Se relee solo al cambiar. |
+| `BOOKSTACK_REQUIRE_USER_TOKEN` | `require_user_token` | `false` | true / false | Exige un token personal: sin él, la petición se rechaza (USER_TOKEN_REQUIRED) y nunca se usa el token común, que pasa a ser opcional (si se da, solo sirve para construir el índice). |
 
 ## Permisos y escritura
 

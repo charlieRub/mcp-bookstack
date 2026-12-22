@@ -187,8 +187,14 @@ export function similarNames(name, items, max = 3) {
 
 // ---------------------------------------------------------------- Servicio
 export class WriteService {
-  constructor(api, config, audit = () => {}, {store = createProposalStore(), index = null, structure} = {}) {
-    Object.assign(this, {api, config, audit, index}, store);
+  /** credential: huella del token personal con el que se trabaja; null si es el común. */
+  constructor(
+    api,
+    config,
+    audit = () => {},
+    {store = createProposalStore(), index = null, structure, credential = null} = {},
+  ) {
+    Object.assign(this, {api, config, audit, index, credential}, store);
     this.structure = structure ?? new WikiStructure(api, config, index);
   }
 
@@ -343,7 +349,8 @@ export class WriteService {
    * Si es idéntica a la que ya está pendiente (hay modelos que repiten la llamada), devuelve la misma: así no se
    * multiplican los change_id y sigue valiendo el «sí» que la persona dé a lo que ya vio.
    */
-  store(p) {
+  store(proposal) {
+    const p = {...proposal, credential: this.credential};
     const now = Date.now(),
       id = randomUUID(),
       fingerprint = createHash('sha256')
@@ -775,7 +782,12 @@ export class WriteService {
     return this.withRollbackOnError({owner, ...origin, target: targetOf({kind: 'update', page_id})}, async () => {
       this.checkEnabled();
       const before = [...this.pending].find(
-        ([, v]) => v.kind === 'update' && v.page_id === page_id && v.pedido && sameConversation(v, {owner, ...origin}),
+        ([, v]) =>
+          v.kind === 'update' &&
+          v.page_id === page_id &&
+          v.pedido &&
+          v.credential === this.credential &&
+          sameConversation(v, {owner, ...origin}),
       );
       if (corrige) {
         if (before?.[0] !== corrige)
@@ -1673,6 +1685,12 @@ export class WriteService {
     }
     if ((p.owner ?? null) !== (owner ?? null))
       throw new AppError('ACCESS_DENIED', 'Esta propuesta la preparó otra persona; no puedes aplicarla.');
+    // Se preparó con lo que veía otra cuenta de BookStack: no se guarda con los permisos de esta.
+    if (p.credential !== this.credential)
+      throw new AppError(
+        'ACCESS_DENIED',
+        'El token de BookStack de esta persona ha cambiado desde que se preparó la propuesta. Vuelve a proponer el cambio y enséñaselo.',
+      );
     if (p.expires < Date.now()) {
       this.pending.delete(change_id);
       throw new AppError('EXPIRED', 'La propuesta ha caducado; vuelve a proponer el cambio.');
@@ -1806,7 +1824,10 @@ export class WriteService {
   otherPending(requester, exceptId) {
     const now = Date.now();
     return [...this.pending]
-      .filter(([k, v]) => k !== exceptId && v.expires >= now && sameConversation(v, requester))
+      .filter(
+        ([k, v]) =>
+          k !== exceptId && v.expires >= now && v.credential === this.credential && sameConversation(v, requester),
+      )
       .map(([k, v]) => ({
         change_id: k,
         sobre: v.kind === 'update' ? `página ${v.page_id}` : `«${shorten(v.name ?? '', 80)}»`,

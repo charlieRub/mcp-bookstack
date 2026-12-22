@@ -44,6 +44,9 @@ function readJsonFile(variable) {
 }
 
 function startStdio(config) {
+  // En stdio no hay cabeceras: nadie podría presentar su token.
+  if (config.require_user_token)
+    throw new AppError('CONFIG', 'BOOKSTACK_REQUIRE_USER_TOKEN solo vale en los modos de red (--http o --https).');
   const api = new BookStackApi(config);
   const index =
     config.stdio_index && config.index_enabled ? new SectionIndex(api, config, writeLog).start() : undefined;
@@ -83,6 +86,13 @@ function main() {
       event: 'config_warning',
       message: 'Variables que no existen y no se aplican (¿errata?)',
       variables: unknown,
+    });
+  // Quien envía su propia cabecera conoce el token Bearer, y con él podría decir que es cualquier correo del archivo.
+  if (config.allow_user_token_header && config.user_tokens_file)
+    writeLog({
+      event: 'config_warning',
+      message:
+        'Cabecera y archivo de tokens a la vez: quien conozca el token Bearer puede presentarse con el correo de otra persona del archivo. No lo repartas; para conexiones personales usa otra instancia, sin archivo.',
     });
   if (process.argv.includes('--config'))
     return void process.stdout.write(JSON.stringify(describeConfig(config), null, 2) + '\n');

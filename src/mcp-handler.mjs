@@ -11,6 +11,7 @@ import {AppError} from './errors.mjs';
 import {createServer} from './server.mjs';
 import {WikiStructure} from './structure.mjs';
 import {createProposalStore} from './proposal-store.mjs';
+import {UserSessions} from './user-tokens.mjs';
 
 /** Cuerpo máximo de una petición: 64 KiB, y con escritura lo que quepa en un cambio de write_max_chars. */
 export const maxBodyBytes = config => 65536 + (config.write_enabled ? config.write_max_chars * 2 : 0);
@@ -64,14 +65,20 @@ const DRAIN_MS = 8000; // Docker espera 10 s antes de matar el proceso
 /** audit: función de registro; auditPeticion: la misma, con los datos de la petición en curso. */
 export function createMcpHttpHandler(config, {audit, auditRequest = audit, maxActive}) {
   const api = new BookStackApi(config);
-  const index = config.index_enabled ? new SectionIndex(api, config, audit).start() : undefined;
+  // El índice se construye con el token común; sin él, cada persona busca con el buscador de BookStack y su token.
+  const index = config.index_enabled && config.token_id ? new SectionIndex(api, config, audit) : undefined;
+  const users = new UserSessions(config, {api, index, audit}); // antes de arrancar nada: valida el archivo de tokens
+  index?.start();
   const store = createProposalStore();
   const structure = new WikiStructure(api, config, index); // compartida: su caché sirve a todas las peticiones
   const handlerOptions = {maxRequestBodySize: maxBodyBytes(config), onerror: () => {}};
-  const handler = createMcpHandler(() => createServer(config, {api, index, store, structure, audit: auditRequest}), {
-    legacy: 'stateless',
-    ...handlerOptions,
-  });
+  const handler = createMcpHandler(
+    () => createServer(config, {api, index, store, structure, users, audit: auditRequest}),
+    {
+      legacy: 'stateless',
+      ...handlerOptions,
+    },
+  );
   const nodeHandler = toNodeHandler(handler, handlerOptions);
   let active = 0;
   let uploading = 0;

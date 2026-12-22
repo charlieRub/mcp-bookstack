@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/charlieRub/mcp-bookstack/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/charlieRub/mcp-bookstack/test.yml?branch=main&style=flat-square&label=tests" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/versión-0.6.2-0F172A?style=flat-square" alt="Versión 0.6.2">
+  <img src="https://img.shields.io/badge/versión-0.7.0-0F172A?style=flat-square" alt="Versión 0.7.0">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licencia-MIT-blue?style=flat-square" alt="Licencia MIT"></a>
   <img src="https://img.shields.io/badge/MCP-Streamable_HTTP_%7C_stdio-6E56CF?style=flat-square" alt="MCP">
   <img src="https://img.shields.io/badge/node-22-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22">
@@ -97,7 +97,7 @@ claude mcp add --transport http bookstack https://wiki.example.com/mcp-bookstack
     "bookstack": {
       "command": "docker",
       "args": ["run", "-i", "--rm", "--env-file", "/opt/mcp-bookstack/mcp.env",
-               "--entrypoint", "node", "mcp-bookstack:0.6.2", "src/cli.mjs"]
+               "--entrypoint", "node", "mcp-bookstack:0.7.0", "src/cli.mjs"]
     }
   }
 }
@@ -136,7 +136,10 @@ Referencia completa: [docs/OPCIONES.md](docs/OPCIONES.md) · Plantilla: [mcp.env
 | `BOOKSTACK_WRITE_ALL` | `false` | Permite escribir en todos los libros visibles (y crear estantes) |
 | `BOOKSTACK_ALLOW_DELETE` | `false` | Activa `propose_delete_page` (solo papelera, nunca libros ni estantes) |
 | `BOOKSTACK_CHAT_IMAGES` | `false` | Activa `POST /adjuntos` para subir capturas desde el chat (hasta 8 MiB) |
-| `BOOKSTACK_REQUIRE_FORM` | `false` | Exige modal MCP Elicitation (`true` recomendado en Open WebUI `0.13+`; dejar en `false` en `0.8.x`) |
+| `BOOKSTACK_REQUIRE_FORM` | `false` | Exige modal MCP Elicitation (`true` recomendado en Open WebUI `0.13+`/`0.14+`; dejar en `false` en `0.8.x`) |
+| `BOOKSTACK_USER_TOKENS_FILE` | *(vacío)* | Mapa JSON `0600` (`correo → token_id:token_secret`) para permisos de lectura/escritura por usuario (recarga en caliente) |
+| `BOOKSTACK_REQUIRE_USER_TOKEN` | `false` | Exige token personal en cada petición (`USER_TOKEN_REQUIRED` si falta; nunca cae al token común) |
+| `BOOKSTACK_ALLOW_USER_TOKEN_HEADER` | `false` | Acepta cabecera `X-BookStack-Token: <id>:<secret>` por petición (conexiones personales; dejar `false` si usas el archivo) |
 | `BOOKSTACK_TICKET_PATTERN` | *(vacío)* | Expresión regular opcional para exigir ticket (ej. `^INC\d{4,6}$`) |
 | `BOOKSTACK_PUBLIC_URL` | `BOOKSTACK_URL` | URL pública usada en los enlaces si el MCP entra por loopback o red Docker |
 
@@ -154,7 +157,7 @@ mcp-bookstack/
 │   ├── secrets.mjs         # Detector de contraseñas, tokens, claves privadas y URLs
 │   ├── clean-image.mjs     # Limpieza de EXIF/metadatos y re-codificación PNG/JPEG
 │   └── bookstack-api.mjs   # Cliente REST endurecido (anti-SSRF y rate-limit)
-├── test/                   # 340+ tests unitarios/integración + 27 tests hostiles/ReDoS
+├── test/                   # 358 tests unitarios/integración + 27 tests hostiles/ReDoS
 ├── deploy/                 # Ejemplo de proxy inverso (nginx)
 ├── examples/open-webui/    # Filtro de capturas para Open WebUI
 ├── prompts/                # Prompt opcional para asistentes dedicados
@@ -167,7 +170,7 @@ mcp-bookstack/
 - **Auditoría y trazabilidad:** [docs/AUDITORIA.md](docs/AUDITORIA.md)
 - **Guía para agentes:** [docs/AGENTES.md](docs/AGENTES.md)
 - **Historial de cambios:** [CHANGELOG.md](CHANGELOG.md)
-- **Verificación local:** `npm run security:gate` (ESLint + Prettier + `npm audit` + 340+ tests + 27 hostiles)
+- **Verificación local:** `npm run security:gate` (ESLint + Prettier + `npm audit` + 358 tests + 27 hostiles)
 
 ## Licencia
 

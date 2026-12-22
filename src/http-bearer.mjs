@@ -73,6 +73,8 @@ export function startHttpBearer(config, input, {audit = writeLog} = {}) {
       return deny(res, ...rejection);
     }
     // Open WebUI puede reenviar quién pregunta (ENABLE_FORWARD_USER_INFO_HEADERS); server.mjs lo anota en la auditoría.
+    // X-BookStack-Token también llega a server.mjs (ctx.http), que la usa si está permitida. Es un secreto: aquí no se anota
+    // ninguna cabecera de la petición salvo Host, y jsonLine la tacharía.
     void (isAttachment ? mcpHandler.receiveAttachment(req, res) : mcpHandler.handle(req, res));
   });
   server.maxConnections = o.max_connections;

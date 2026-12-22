@@ -22,7 +22,7 @@ const short = (s, n) => {
   return Array.from(t).length > n ? cut(t, n - 1) + '…' : t;
 };
 /** Espera una promesa compartida, pero deja de esperar (sin cancelarla para los demás) si se aborta esta petición. */
-const waitFor = (promise, signal) =>
+export const waitFor = (promise, signal) =>
   signal
     ? new Promise((resolve, reject) => {
         aborted(signal);
@@ -33,15 +33,16 @@ const waitFor = (promise, signal) =>
     : promise;
 
 export class WikiStructure {
-  constructor(api, config, index = null) {
-    Object.assign(this, {api, config, index, cache: null, loading: null, generation: 0});
+  /** tree: lo ya leído. Se comparte entre las peticiones de una misma cuenta de BookStack, nunca entre cuentas. */
+  constructor(api, config, index = null, tree = {cache: null, loading: null, generation: 0}) {
+    Object.assign(this, {api, config, index, tree});
   }
 
   /** Tras crear un estante, libro o capítulo: lo que se esté cargando ya no vale y la próxima consulta relee. */
   invalidate() {
-    this.generation++;
-    this.cache = null;
-    this.loading = null;
+    this.tree.generation++;
+    this.tree.cache = null;
+    this.tree.loading = null;
   }
 
   async listAll(path, signal) {
@@ -62,9 +63,10 @@ export class WikiStructure {
    * empezó cancela, los demás no pierden la suya. Una carga con errores no se guarda en caché.
    */
   async load(signal) {
-    if (this.cache && Date.now() - this.cache.at < TTL_MS) return this.cache;
-    if (!this.loading) {
-      const gen = this.generation;
+    const {tree} = this;
+    if (tree.cache && Date.now() - tree.cache.at < TTL_MS) return tree.cache;
+    if (!tree.loading) {
+      const gen = tree.generation;
       const own = AbortSignal.timeout(LOAD_TIMEOUT_MS);
       const p = (async () => {
         const [shelfList, books, chapters] = await Promise.all(
@@ -94,15 +96,15 @@ export class WikiStructure {
           chapters: chapters.items,
           truncated: shelfList.items.length > MAX_SHELVES || books.truncated || chapters.truncated,
         };
-        if (gen === this.generation && !shelves.some(s => s.error)) this.cache = data;
+        if (gen === tree.generation && !shelves.some(s => s.error)) tree.cache = data;
         return data;
       })();
-      this.loading = p;
+      tree.loading = p;
       p.finally(() => {
-        if (this.loading === p) this.loading = null;
+        if (tree.loading === p) tree.loading = null;
       }).catch(() => {});
     }
-    return waitFor(this.loading, signal);
+    return waitFor(tree.loading, signal);
   }
 
   /**
@@ -119,7 +121,11 @@ export class WikiStructure {
     if (!shelves.size) return {all: false, books, shelves};
     if (fresh) {
       for (const id of shelves) {
-        const s = await this.api.get(`shelves/${id}`, {}, {signal});
+        const s = await this.api.get(`shelves/${id}`, {}, {signal}).catch(e => {
+          // Un estante que esta persona no ve no le da ningún libro; los demás siguen valiendo.
+          if (this.api.personal && e?.code === 'NOT_FOUND') return {};
+          throw e;
+        });
         for (const b of s.books ?? []) books.add(b.id);
       }
     } else {
@@ -253,7 +259,10 @@ export class WikiStructure {
 
   /** Por qué no hay índice: desactivado, demasiado grande o arrancando. */
   indexState() {
-    if (!this.index) return 'El índice por secciones está desactivado';
+    if (!this.index)
+      return this.api.personal
+        ? 'El índice por secciones no está disponible para esta cuenta'
+        : 'El índice por secciones está desactivado';
     return this.index.tooLarge
       ? 'La wiki supera el tamaño del índice por secciones'
       : 'El índice todavía se está cargando';

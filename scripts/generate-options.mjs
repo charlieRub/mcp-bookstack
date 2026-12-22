@@ -7,13 +7,15 @@ const celda = v => String(v).replace(/\|/g, '\\|').replace(/\n/g, '\\n');
 const defecto = t =>
   t.required
     ? '**obligatoria**'
-    : t.def === undefined
-      ? '—'
-      : Array.isArray(t.def)
-        ? t.def.length
-          ? 'todas'
-          : 'vacío'
-        : `\`${t.def}\``;
+    : t.requiredUnless
+      ? `**obligatoria** salvo con \`${t.requiredUnless}\``
+      : t.def === undefined
+        ? '—'
+        : Array.isArray(t.def)
+          ? t.def.length
+            ? 'todas'
+            : 'vacío'
+          : `\`${t.def}\``;
 
 export function generar() {
   const total = Object.values(OPTION_GROUPS).reduce((n, g) => n + Object.keys(g).length, 0);
@@ -22,7 +24,7 @@ export function generar() {
     '',
     '> Generado por `npm run docs:options` desde `src/config.mjs`. No lo edites a mano: un test comprueba que coincide.',
     '',
-    `Hay ${total} opciones, pero solo **tres son obligatorias**: \`BOOKSTACK_URL\`, \`BOOKSTACK_TOKEN_ID\` y \`BOOKSTACK_TOKEN_SECRET\`. Los demás valores por defecto son los que mejor resultado dieron en las pruebas.`,
+    `Hay ${total} opciones, pero solo **tres son obligatorias**: \`BOOKSTACK_URL\`, \`BOOKSTACK_TOKEN_ID\` y \`BOOKSTACK_TOKEN_SECRET\` (las dos últimas, no si se exige un token por persona). Los demás valores por defecto son los que mejor resultado dieron en las pruebas.`,
     '',
     'Se pueden dar como variables de entorno o en un JSON con permisos 600 (`BOOKSTACK_CONFIG_FILE`) usando el nombre de la columna «En el JSON». Si están en los dos sitios, gana la variable.',
     '',

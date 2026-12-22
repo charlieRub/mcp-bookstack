@@ -195,6 +195,8 @@ function networkFailureReason(error) {
 }
 
 export class BookStackApi {
+  personal = false; // true: va con el token de una persona, no con el común
+
   constructor(config, {fetchImpl} = {}) {
     this.config = config;
     this.dispatcher = fetchImpl ? undefined : createDispatcher(config);
@@ -203,11 +205,37 @@ export class BookStackApi {
     this.budget = new RateLimitBudget();
   }
 
+  /**
+   * El mismo cliente con el token de una persona. Comparte las conexiones, el límite de peticiones simultáneas y el cupo de
+   * BookStack; la credencial va en cada petición, así que no pasa de una persona a otra. No hay que cerrarlo.
+   */
+  withToken({token_id, token_secret}) {
+    const own = new BookStackApi({...this.config, token_id, token_secret}, {fetchImpl: this.fetch});
+    return Object.assign(own, {limiter: this.limiter, budget: this.budget, personal: true});
+  }
+
+  /** Error por una respuesta de BookStack. Con un token personal dice de quién es el permiso que falta. */
+  rejected(status, action, retryable = false) {
+    if (this.personal && status === 401)
+      return new AppError(
+        'ACCESS_DENIED',
+        'BookStack no acepta el token personal de esta persona: está revocado, ha cambiado o está mal copiado. Díselo para que ponga uno vigente o lo pida al administrador.',
+      );
+    if (this.personal && status === 403)
+      return new AppError(
+        'ACCESS_DENIED',
+        `BookStack rechazó la ${action} (HTTP 403): la cuenta de esta persona no tiene permiso, o su token ha caducado.`,
+      );
+    return new AppError(errorCodeFor(status), `BookStack rechazó la ${action} (HTTP ${status}).`, retryable);
+  }
+
   async close() {
     await this.dispatcher?.close();
   }
 
   headers(accept) {
+    if (!this.config.token_id)
+      throw new AppError('USER_TOKEN_REQUIRED', 'Este servidor no tiene token común de BookStack.');
     return {Authorization: `Token ${this.config.token_id}:${this.config.token_secret}`, Accept: accept};
   }
 
@@ -255,7 +283,7 @@ export class BookStackApi {
           'No se pudo completar la escritura en BookStack; compruebe si se aplicó antes de repetir.',
         );
       }
-      if (!ok) throw new AppError(errorCodeFor(status), `BookStack rechazó la escritura (HTTP ${status}).`);
+      if (!ok) throw this.rejected(status, 'escritura');
       return text.trim() ? parseJson(text) : {};
     }, signal);
   }
@@ -276,9 +304,7 @@ export class BookStackApi {
         const r = await this.limiter.run(() => this.fetchOnce(url, options, signal), signal, options.background);
         if (r.ok) return r.data;
         const isTransient = TRANSIENT_STATUSES.includes(r.status);
-        if (!isTransient || attempt >= this.config.max_retries) {
-          throw new AppError(errorCodeFor(r.status), `BookStack rechazó la consulta (HTTP ${r.status}).`, isTransient);
-        }
+        if (!isTransient || attempt >= this.config.max_retries) throw this.rejected(r.status, 'consulta', isTransient);
         const delay = retryDelay(r.retryAfter, attempt);
         // BookStack suele pedir que se espere hasta el minuto siguiente: si no cabe en el plazo, se dice ya.
         if (!options.background && Date.now() - start + delay >= this.config.request_budget_ms)

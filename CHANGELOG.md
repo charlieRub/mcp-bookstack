@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 (2026-12-22)
+
+- **Per-user BookStack tokens (read & write isolation):**
+  - `BOOKSTACK_USER_TOKENS_FILE`: mode-`0600` JSON file mapping `email -> "token_id:token_secret"` (hot-reloaded on `mtime` change without container restart).
+  - `BOOKSTACK_ALLOW_USER_TOKEN_HEADER`: accepts per-request `X-BookStack-Token: <token_id>:<token_secret>` header (strict ASCII validation, never logged).
+  - `BOOKSTACK_REQUIRE_USER_TOKEN`: rejects requests without a valid per-user token (`USER_TOKEN_REQUIRED`), never falling back to the shared token.
+  - Per-user filtered index views (`src/user-index.mjs`): `search`, `cobertura`, typo corrections, `wiki_map`, `tambien_en`, and `paginas_relacionadas` only include pages visible to that user's BookStack token (transcluded `{{@N}}` content from the shared index is excluded from personal views).
+  - Writes run with the user's own BookStack API token so BookStack enforces real per-user permissions and attributes revisions directly to that user.
+
 ## 0.6.2 (2026-12-22)
 
 - **Critical WYSIWYG fix (`raw_html`):** visual-editor edits and `deshacer` now read and edit BookStack's `raw_html` source instead of rendered `html`. BookStack page transclusions (`{{@N}}`) are preserved instead of flattened, preventing restricted included pages from leaking into edited pages. Attempting to edit text that belongs to a transcluded page returns a clear `INCLUDED_CONTENT` error pointing to the source page ID.

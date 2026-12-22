@@ -10,13 +10,14 @@
 //
 // Permisos: se construye con el token del MCP, así que solo contiene lo que ese token puede leer
 // (lo mismo que read_page). Si el token se revoca (401/403), se vacía al instante.
+// Quien usa su propio token de BookStack no busca aquí, sino en una vista hecha solo con sus páginas (user-index.mjs).
 
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {getHeapStatistics} from 'node:v8';
 import {aborted} from './errors.mjs';
 import {auxiliaryFetch, readBody} from './bookstack-api.mjs';
-import {DEFAULTS} from './config.mjs';
+import {DEFAULTS, hasUserTokens} from './config.mjs';
 import {fold, hasHiddenText, htmlToText, listHeadings, sanitizeForModel} from './text.mjs';
 
 /** ¿La línea abre un bloque de código, una lista de pasos o es el separador de una tabla? */
@@ -284,6 +285,29 @@ function splitLongSection(body) {
 const pageText = page =>
   sanitizeForModel(String(page.markdown || htmlToText(page.html, {markHeadings: true})).replace(/\r/g, ''));
 /**
+ * Fuente de una página sin el texto que BookStack pega de otras ({{@12}}): el HTML dibujado lo trae con los permisos del
+ * token del índice, y quien lee puede no tenerlos. Undefined si no hay diferencia. Sin raw_html (BookStack antiguo) no se
+ * puede saber: queda solo el título.
+ */
+function withoutIncludes(page) {
+  const raw = {...page, html: typeof page.raw_html === 'string' ? page.raw_html : ''};
+  const seen = ({html, markdown}) => (markdown ? hasHiddenText(html) : htmlToText(html).replace(/\s+/g, ' ').trim());
+  return seen(raw) === seen(page) ? undefined : raw;
+}
+
+/** Lista completa de un tipo de elemento; null si hay más de max (no se acumula nada). */
+export async function listAll(api, path, max = Infinity, options = {}) {
+  const out = [];
+  for (;;) {
+    // Se avanza por lo recibido: BookStack puede dar menos de 500 por petición (API_MAX_ITEM_COUNT).
+    const d = await api.get(path, {count: 500, offset: out.length}, options);
+    if ((d.total ?? 0) > max) return null;
+    out.push(...(d.data ?? []));
+    if (!d.data?.length || out.length >= (d.total ?? 0)) return out;
+  }
+}
+
+/**
  * Secciones {head, body, parent, section} de una página (o de su texto), en orden. Un título sin texto se omite si
  * solo agrupa los subapartados que lo siguen; si no, es contenido («## VLAN 30: telefonía») y se conserva.
  * parent: título de la sección que la contiene (distingue «SW-07 › Reiniciar un puerto» de «SW-13 › Reiniciar un puerto»).
@@ -405,6 +429,14 @@ const pageBytes = ({chunks, tf, words, stems}) =>
       n + 350 + body.length * (/[^\0-\xff]/.test(body) ? 2 : 1) + mapBytes(own.size) + 9 * (own.size + tf.size),
     600 + mapBytes(tf.size) + 20 * (words.length + stems.length),
   );
+/** Palabras de 5 letras o más de un texto, sin repetir. */
+const pageWords = text => [
+  ...new Set(
+    fold(text)
+      .split(/[^a-z0-9ñ]+/)
+      .filter(w => w.length >= 5),
+  ),
+];
 const WORD_BYTES = 300; // cada palabra o raíz distinta, con su sitio en los mapas globales
 
 export class SectionIndex {
@@ -460,16 +492,8 @@ export class SectionIndex {
   }
 
   // ── Construcción ──
-  /** Lista completa de un tipo de elemento; null si hay más de max (no se acumula nada). */
-  async listAll(path, max = Infinity) {
-    const out = [];
-    for (;;) {
-      // Se avanza por lo recibido: BookStack puede dar menos de 500 por petición (API_MAX_ITEM_COUNT).
-      const d = await this.api.get(path, {count: 500, offset: out.length}, {background: true});
-      if ((d.total ?? 0) > max) return null;
-      out.push(...(d.data ?? []));
-      if (!d.data?.length || out.length >= (d.total ?? 0)) return out;
-    }
+  listAll(path, max) {
+    return listAll(this.api, path, max, {background: true});
   }
 
   clearAll(code) {
@@ -479,11 +503,16 @@ export class SectionIndex {
     this.log({event: 'index_revoked', code});
   }
 
-  /** ¿Ocupa el índice más de lo que admite el proceso? Pasarse no da un error: Node muere y se cae también la lectura. */
-  exceedsMemory() {
+  /** Memoria aproximada del índice, en bytes. */
+  memoryBytes() {
     let bytes = WORD_BYTES * this.strings.size;
     for (const p of this.pages.values()) bytes += p.bytes;
-    return bytes > this.heapBudget;
+    return bytes;
+  }
+
+  /** ¿Ocupa el índice más de lo que admite el proceso? Pasarse no da un error: Node muere y se cae también la lectura. */
+  exceedsMemory() {
+    return this.memoryBytes() > this.heapBudget;
   }
 
   /** Wiki demasiado grande para tenerla en memoria: se vacía el índice y se usa el buscador de BookStack. */
@@ -498,6 +527,16 @@ export class SectionIndex {
   }
 
   indexPage(full) {
+    const page = this.buildPage(full);
+    const source = hasUserTokens(this.config) ? withoutIncludes(full) : undefined;
+    if (source) {
+      page.own = this.buildPage(source); // la que ven las vistas de cada persona
+      page.bytes += page.own.bytes;
+    }
+    this.pages.set(full.id, page);
+  }
+
+  buildPage(full) {
     const book = this.books.get(full.book_id) ?? '';
     const chapter_id = full.chapter_id || null;
     const chapter = this.chapterName(chapter_id);
@@ -547,21 +586,37 @@ export class SectionIndex {
       // Palabras y raíces de la página entera, también de lo que no da resultados (títulos sin texto, «Registro de
       // cambios»): de ellas sale qué parte de una pregunta no aparece en ninguna página. Listas sin repetidos, en el
       // orden del texto; las búsquedas usan sus mapas globales (vocabulary y stemPages).
-      words: Array.from(
-        new Set(
-          fold([full.name, book, chapter, text].join(' '))
-            .split(/[^a-z0-9ñ]+/)
-            .filter(w => w.length >= 5),
-        ),
-        intern,
-      ),
+      words: pageWords([full.name, book, chapter, text].join(' ')).map(intern),
       stems: Array.from(new Set(tokens(`${full.name} ${book} ${chapter} ${text}`)), intern),
       ids: undefined,
       entries: undefined, // sus secciones en el índice (addToIndex)
       seq: undefined, // su orden en el índice
     };
     page.bytes = pageBytes(page);
-    this.pages.set(full.id, page);
+    return page;
+  }
+
+  /**
+   * Copia de una página para otro índice, con los nombres de libro y capítulo que puede ver esa persona. Las secciones (texto
+   * y vectores) se comparten; si algún nombre cambia, se rehace lo que se calculó con él.
+   */
+  copyPage(p, book, chapter) {
+    const copy = {...p, own: undefined, entries: undefined, seq: undefined};
+    if (book === p.book && chapter === p.chapter) return copy;
+    const names = `${book} ${chapter}`;
+    const text = [p.name, names, ...p.chunks.flatMap(c => [c.parent, c.head, c.body])].join(' ');
+    return {
+      ...copy,
+      book,
+      chapter,
+      ids: undefined,
+      ...termFrequencies([
+        [p.name, 3],
+        [names, 1],
+      ]),
+      words: pageWords(text),
+      stems: [...new Set(tokens(text))],
+    };
   }
 
   /** Otras páginas que contienen alguno de estos textos tal cual (órdenes que una propuesta quita de su página). */
@@ -751,6 +806,20 @@ export class SectionIndex {
     if (this.pages.delete(id) && this.ready) this.syncPage(id);
   }
 
+  /**
+   * Tras guardar una página con el token de una persona. Lo que devuelve BookStack lleva sus permisos, no los del índice:
+   * se vuelve a leer con el del índice, y si este no la ve, no entra.
+   */
+  async rereadPage(id) {
+    if (!this.ready) return; // el primer indexado la incorporará
+    try {
+      await this.reloadPage(id);
+      if (this.hasEmbeddings && !this.busy) await this.embedMissing();
+    } catch (e) {
+      this.log({event: 'index_error', message: errorText(e)}); // la recogerá el siguiente refresco
+    }
+  }
+
   /** Tras guardar una página: se encuentra en el acto, sin esperar al refresco. */
   upsertPage(full) {
     if (!full?.id) return;
@@ -888,7 +957,7 @@ export class SectionIndex {
         this.log({
           event: 'index_embeddings',
           calculadas: n,
-          de_cache: this.allChunks.length - n,
+          de_cache: Math.max(0, this.allChunks.length - n),
           semantica_lista: this.semanticReady,
           ms: Date.now() - t0,
         });
@@ -1019,7 +1088,8 @@ export class SectionIndex {
 
   async embedPending() {
     if (!this.cache) this.loadCache();
-    const keyOf = new Map(this.allChunks.map(x => [x, this.cacheKey(this.docText(x))]));
+    const own = [...this.pages.values()].flatMap(({own: p}) => p?.chunks.map(c => ({p, c})) ?? []);
+    const keyOf = new Map([...this.allChunks, ...own].map(x => [x, this.cacheKey(this.docText(x))]));
     for (const [x, k] of keyOf) x.c.vec ??= this.cache.get(k);
     const missing = [...keyOf.keys()].filter(x => !x.c.vec);
     const liveKeys = new Set(keyOf.values());
