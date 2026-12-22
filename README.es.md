@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/charlieRub/mcp-bookstack/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/charlieRub/mcp-bookstack/test.yml?branch=main&style=flat-square&label=tests" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/versión-0.6.1-0F172A?style=flat-square" alt="Versión 0.6.1">
+  <img src="https://img.shields.io/badge/versión-0.6.2-0F172A?style=flat-square" alt="Versión 0.6.2">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licencia-MIT-blue?style=flat-square" alt="Licencia MIT"></a>
   <img src="https://img.shields.io/badge/MCP-Streamable_HTTP_%7C_stdio-6E56CF?style=flat-square" alt="MCP">
   <img src="https://img.shields.io/badge/node-22-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22">
@@ -48,9 +48,9 @@
 
 | Componente | Versión probada / soportada | Notas |
 |---|---|---|
-| **BookStack** | `24.x` / `25.x` (API REST) | Token API con permiso *Access system API* y acceso de lectura/edición en los libros deseados |
+| **BookStack** | `24.x` / `25.x` / `26.x` (API REST, verificado en `26.09.3`) | Token API con permiso *Access system API* y acceso de lectura/edición en los libros deseados |
 | **Clientes MCP** | **Open WebUI `0.8.x` y `0.13+`**, Claude Code, Claude Desktop, VS Code, Cursor | Streamable HTTP (`Bearer` o `mTLS`) y `stdio` |
-| **Servidor** | **Docker Engine + Compose** (o Node.js `22+`) | Sin GPU ni telemetría. ~22 MiB heap con 1.000 páginas (~42 MiB con 3.000 páginas) |
+| **Servidor** | **Docker Engine + Compose** (o Node.js `22+`) | Sin GPU ni telemetría. ~23 MB heap con 1.000 páginas (~69 MB con 3.000 normales, ~128 MB densas) |
 | **Open WebUI `0.8.x`** | `ENABLE_FORWARD_USER_INFO_HEADERS=true` | Necesario para firmar con el correo real de cada usuario, aislar confirmaciones y usar `/adjuntos` |
 
 ## Puesta en marcha rápida
@@ -97,7 +97,7 @@ claude mcp add --transport http bookstack https://wiki.example.com/mcp-bookstack
     "bookstack": {
       "command": "docker",
       "args": ["run", "-i", "--rm", "--env-file", "/opt/mcp-bookstack/mcp.env",
-               "--entrypoint", "node", "mcp-bookstack:0.6.0", "src/cli.mjs"]
+               "--entrypoint", "node", "mcp-bookstack:0.6.2", "src/cli.mjs"]
     }
   }
 }
@@ -119,7 +119,7 @@ claude mcp add --transport http bookstack https://wiki.example.com/mcp-bookstack
 | `propose_page_update` | Prepara ediciones (`replace_text`, `add_table_row`, `add_section`, `append_to_section`, `replace_section`, `remove_section`), renombrar, mover, etiquetas, `corrige` y `deshacer` | Escritura |
 | `propose_new_page` | Prepara una página, capítulo, libro o estante nuevos (incluso combinados en una propuesta) | Escritura |
 | `propose_delete_page` | Prepara el envío de una página a la papelera de BookStack (`BOOKSTACK_ALLOW_DELETE=true`) | Escritura (opc.) |
-| `apply_change` | Aplica de 1 a 5 propuestas confirmadas de forma atómica con control de conflictos (`STALE`) | Escritura |
+| `apply_change` | Aplica de 1 a 5 propuestas confirmadas en secuencia con control de conflictos (`STALE`; informa `PARTIAL` si falla alguna posterior) | Escritura |
 
 ## Opciones principales
 
@@ -136,7 +136,7 @@ Referencia completa: [docs/OPCIONES.md](docs/OPCIONES.md) · Plantilla: [mcp.env
 | `BOOKSTACK_WRITE_ALL` | `false` | Permite escribir en todos los libros visibles (y crear estantes) |
 | `BOOKSTACK_ALLOW_DELETE` | `false` | Activa `propose_delete_page` (solo papelera, nunca libros ni estantes) |
 | `BOOKSTACK_CHAT_IMAGES` | `false` | Activa `POST /adjuntos` para subir capturas desde el chat (hasta 8 MiB) |
-| `BOOKSTACK_REQUIRE_FORM` | `true` | Exige modal MCP Elicitation (`false` en clientes sin Elicitation como Open WebUI `0.8.x`) |
+| `BOOKSTACK_REQUIRE_FORM` | `false` | Exige modal MCP Elicitation (`true` recomendado en Open WebUI `0.13+`; dejar en `false` en `0.8.x`) |
 | `BOOKSTACK_TICKET_PATTERN` | *(vacío)* | Expresión regular opcional para exigir ticket (ej. `^INC\d{4,6}$`) |
 | `BOOKSTACK_PUBLIC_URL` | `BOOKSTACK_URL` | URL pública usada en los enlaces si el MCP entra por loopback o red Docker |
 
@@ -145,7 +145,7 @@ Referencia completa: [docs/OPCIONES.md](docs/OPCIONES.md) · Plantilla: [mcp.env
 ```text
 mcp-bookstack/
 ├── src/
-│   ├── cli.mjs             # Punto de entrada (--stdio, --http-bearer, --https mTLS)
+│   ├── cli.mjs             # Punto de entrada (--stdio, --http, --https mTLS)
 │   ├── server.mjs          # Herramientas MCP, esquemas Zod y confirmación sellada
 │   ├── write.mjs           # Propuestas, bloqueos, lotes, deshacer y control de conflictos
 │   ├── html-edit.mjs       # Edición HTML nativa para editor visual (WYSIWYG)
@@ -154,7 +154,7 @@ mcp-bookstack/
 │   ├── secrets.mjs         # Detector de contraseñas, tokens, claves privadas y URLs
 │   ├── clean-image.mjs     # Limpieza de EXIF/metadatos y re-codificación PNG/JPEG
 │   └── bookstack-api.mjs   # Cliente REST endurecido (anti-SSRF y rate-limit)
-├── test/                   # 319 tests unitarios/integración + 23 tests hostiles/ReDoS
+├── test/                   # 340+ tests unitarios/integración + 27 tests hostiles/ReDoS
 ├── deploy/                 # Ejemplo de proxy inverso (nginx)
 ├── examples/open-webui/    # Filtro de capturas para Open WebUI
 ├── prompts/                # Prompt opcional para asistentes dedicados
@@ -167,7 +167,7 @@ mcp-bookstack/
 - **Auditoría y trazabilidad:** [docs/AUDITORIA.md](docs/AUDITORIA.md)
 - **Guía para agentes:** [docs/AGENTES.md](docs/AGENTES.md)
 - **Historial de cambios:** [CHANGELOG.md](CHANGELOG.md)
-- **Verificación local:** `npm run security:gate` (ESLint + Prettier + `npm audit` + 319 tests + 23 hostiles)
+- **Verificación local:** `npm run security:gate` (ESLint + Prettier + `npm audit` + 340+ tests + 27 hostiles)
 
 ## Licencia
 

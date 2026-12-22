@@ -1,7 +1,7 @@
 """
 title: Capturas para BookStack
 description: Entrega al MCP de BookStack las capturas adjuntas en el chat, para poder subirlas a la wiki cuando la persona acepte el cambio.
-version: 1.0.1
+version: 1.0.2
 """
 # Actúa solo en el modelo «Asistente BookStack».
 # Envía cada imagen del chat al MCP, con la misma clave que ya usa la conexión, y le dice al modelo su número (adjunto:N).
@@ -10,9 +10,12 @@ version: 1.0.1
 # No guarda nada ni sube nada a BookStack: eso lo hace el MCP, y solo si la persona acepta. Si falla, el chat sigue igual.
 import asyncio
 import base64
+from collections import OrderedDict
+import hashlib
 import io
 import json
 import logging
+import time
 
 import aiohttp
 from open_webui import env
@@ -25,8 +28,33 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELES = 50_000_000  # se mira en la cabecera, antes de descomprimir
 LADO = 4096  # una captura mayor se reduce
 MAX_CAPTURAS = 60  # por petición: las que admite el MCP en un chat
+PRESUPUESTO_TOTAL_S = 18.0  # plazo total por mensaje para no bloquear el chat si el MCP tarda
+PLAZO_POR_CAPTURA_S = 10.0  # plazo máximo por captura individual
+CACHE_MAX = 512
+CACHE_TTL_S = 3600.0
 # Abrir una imagen de 50 millones de píxeles ocupa cientos de MB: de dos en dos, aunque escriban muchas personas a la vez.
 TURNO = asyncio.Semaphore(2)
+# Recuerda capturas ya entregadas en este proceso: (correo, chat, sha256) -> (n, instante).
+_CACHE: OrderedDict[tuple[str, str, str], tuple[int, float]] = OrderedDict()
+
+
+def _cache_get(clave_cache: tuple[str, str, str]) -> int | None:
+    item = _CACHE.get(clave_cache)
+    if not item:
+        return None
+    n, ts = item
+    if time.monotonic() - ts > CACHE_TTL_S:
+        _CACHE.pop(clave_cache, None)
+        return None
+    _CACHE.move_to_end(clave_cache)
+    return n
+
+
+def _cache_put(clave_cache: tuple[str, str, str], n: int) -> None:
+    _CACHE[clave_cache] = (n, time.monotonic())
+    _CACHE.move_to_end(clave_cache)
+    while len(_CACHE) > CACHE_MAX:
+        _CACHE.popitem(last=False)
 
 
 def redibujar(datos):
@@ -89,9 +117,10 @@ class Filter:
         url, clave = await conexion(request)
         if not url:
             return
-        plazo = aiohttp.ClientTimeout(total=20)
+        limite = time.monotonic() + PRESUPUESTO_TOTAL_S
         quedan = MAX_CAPTURAS
-        async with aiohttp.ClientSession(timeout=plazo, trust_env=False) as http:
+        correo = user['email'].strip().lower()
+        async with aiohttp.ClientSession(trust_env=False) as http:
             for m in mensajes:
                 contenido = m['content']
                 partes = []
@@ -110,29 +139,40 @@ class Filter:
                     if quedan <= 0:
                         continue
                     quedan -= 1
-                    n = await self.enviar(http, url, clave, user['email'], chat, p)
+                    restante = limite - time.monotonic()
+                    if restante <= 0.5:
+                        log.warning('Capturas para BookStack: plazo total agotado, se omiten capturas restantes')
+                        continue
+                    n = await self.enviar(http, url, clave, correo, chat, p, min(PLAZO_POR_CAPTURA_S, restante))
                     if n:
                         partes.append({'type': 'text', 'text': f'[La captura anterior es adjunto:{n}]'})
                 m['content'] = partes
 
-    async def enviar(self, http, url, clave, correo, chat, parte):
+    async def enviar(self, http, url, clave, correo, chat, parte, plazo_s):
         dato = parte.get('image_url')
         dato = dato.get('url', '') if isinstance(dato, dict) else str(dato or '')
         if not dato.startswith('data:image/') or ';base64,' not in dato or len(dato) > MAX_BYTES * 4:
             return None
+        clave_cache = (correo, chat, hashlib.sha256(dato.encode('ascii', 'ignore')).hexdigest())
+        cached = _cache_get(clave_cache)
+        if cached is not None:
+            return cached
         try:
             async with TURNO:
                 tipo, datos = await asyncio.to_thread(redibujar, base64.b64decode(dato.split(';base64,', 1)[1]))
         except Exception as e:
             log.warning('Capturas para BookStack: imagen descartada (%s)', type(e).__name__)
             return None
-        cabeceras = {'Authorization': f'Bearer {clave}', 'Content-Type': tipo, CORREO: correo.strip(), CHAT: chat}
+        cabeceras = {'Authorization': f'Bearer {clave}', 'Content-Type': tipo, CORREO: correo, CHAT: chat}
         try:
-            async with http.post(url, data=datos, headers=cabeceras, allow_redirects=False) as r:
+            timeout = aiohttp.ClientTimeout(total=plazo_s)
+            async with http.post(url, data=datos, headers=cabeceras, allow_redirects=False, timeout=timeout) as r:
                 if r.status != 200:
                     log.warning('Capturas para BookStack: el MCP respondió HTTP %s', r.status)
                     return None
-                return int(json.loads(await leer(r, 4096))['n'])
+                n = int(json.loads(await leer(r, 4096))['n'])
+                _cache_put(clave_cache, n)
+                return n
         except Exception as e:
             log.warning('Capturas para BookStack: error al enviar imagen (%s)', type(e).__name__)
             return None

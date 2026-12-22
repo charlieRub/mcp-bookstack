@@ -177,9 +177,13 @@ export function createServer(
       ].join('\n'),
     },
   );
-  // El cliente admite formularios para la persona (elicitation, protocolo 2026-07-28 sin sesión).
+  // El cliente admite formularios para la persona (elicitation, protocolo 2026-07-28 sin sesión o stdio clásico).
   const formAvailable = ctx =>
-    config.confirm_form && Boolean(ctx?.mcpReq?.envelope?.['io.modelcontextprotocol/clientCapabilities']?.elicitation);
+    config.confirm_form &&
+    Boolean(
+      ctx?.mcpReq?.envelope?.['io.modelcontextprotocol/clientCapabilities']?.elicitation ??
+      (!ctx?.http && server.server.getClientCapabilities()?.elicitation),
+    );
   // El nombre puede llegar codificado como URL; solo se usa para el autor del «Registro de cambios».
   // Cada persona elige el suyo en el chat: sin etiquetas HTML ni saltos de línea.
   const personName = raw => {

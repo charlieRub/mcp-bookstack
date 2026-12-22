@@ -30,7 +30,7 @@ Con la imagen de Docker y un `mcp.env` propio:
 
 ```bash
 claude mcp add bookstack -- docker run -i --rm --env-file /opt/mcp-bookstack/mcp.env \
-  --entrypoint node mcp-bookstack:0.6.0 src/cli.mjs
+  --entrypoint node mcp-bookstack:0.6.2 src/cli.mjs
 ```
 
 Claude Desktop (`claude_desktop_config.json`): [examples/claude-desktop.json](../examples/claude-desktop.json).

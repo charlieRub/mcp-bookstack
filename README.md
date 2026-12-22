@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/charlieRub/mcp-bookstack/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/charlieRub/mcp-bookstack/test.yml?branch=main&style=flat-square&label=tests" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/version-0.6.1-0F172A?style=flat-square" alt="Version 0.6.1">
+  <img src="https://img.shields.io/badge/version-0.6.2-0F172A?style=flat-square" alt="Version 0.6.2">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/MCP-Streamable_HTTP_%7C_stdio-6E56CF?style=flat-square" alt="MCP: Streamable HTTP and stdio">
   <img src="https://img.shields.io/badge/node-22-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22">
@@ -48,9 +48,9 @@
 
 | Component | Tested / Supported | Notes |
 |---|---|---|
-| **BookStack** | `24.x` / `25.x` (REST API) | API token with *Access system API* + read/edit permissions on target books |
+| **BookStack** | `24.x` / `25.x` / `26.x` (REST API, verified on `26.09.3`) | API token with *Access system API* + read/edit permissions on target books |
 | **MCP Clients** | **Open WebUI `0.8.x` & `0.13+`**, Claude Code, Claude Desktop, VS Code, Cursor | Streamable HTTP (`Bearer` or `mTLS`) and `stdio` |
-| **Runtime** | **Docker Engine + Compose** (or Node.js `22+`) | No GPU, no telemetry. ~22 MiB heap for 1,000 pages (~42 MiB for 3,000 pages) |
+| **Runtime** | **Docker Engine + Compose** (or Node.js `22+`) | No GPU, no telemetry. ~23 MB heap for 1,000 pages (~69 MB for 3,000 normal pages, ~128 MB dense) |
 | **Open WebUI `0.8.x` extras** | `ENABLE_FORWARD_USER_INFO_HEADERS=true` | Required for per-user attribution, confirmation isolation, and `/adjuntos` screenshots |
 
 ## Quick start
@@ -97,7 +97,7 @@ claude mcp add --transport http bookstack https://wiki.example.com/mcp-bookstack
     "bookstack": {
       "command": "docker",
       "args": ["run", "-i", "--rm", "--env-file", "/opt/mcp-bookstack/mcp.env",
-               "--entrypoint", "node", "mcp-bookstack:0.6.0", "src/cli.mjs"]
+               "--entrypoint", "node", "mcp-bookstack:0.6.2", "src/cli.mjs"]
     }
   }
 }
@@ -119,7 +119,7 @@ claude mcp add --transport http bookstack https://wiki.example.com/mcp-bookstack
 | `propose_page_update` | Propose surgical edits (`replace_text`, `add_table_row`, `add_section`, `append_to_section`, `replace_section`, `remove_section`), rename, move, tags, `corrige`, `deshacer` | Write |
 | `propose_new_page` | Propose a new page, chapter, book or shelf (combined in one proposal) | Write |
 | `propose_delete_page` | Propose moving a page to BookStack's recycle bin (`BOOKSTACK_ALLOW_DELETE=true`) | Write (opt.) |
-| `apply_change` | Apply 1–5 confirmed proposals atomically with conflict detection (`STALE`) | Write |
+| `apply_change` | Apply 1–5 confirmed proposals sequentially with conflict detection (`STALE`; reports `PARTIAL` if a later item fails) | Write |
 
 ## Key options
 
@@ -136,7 +136,7 @@ Full reference: [docs/OPCIONES.md](docs/OPCIONES.md) · Example file: [mcp.env.e
 | `BOOKSTACK_WRITE_ALL` | `false` | Allow writing across all visible books (and creating shelves) |
 | `BOOKSTACK_ALLOW_DELETE` | `false` | Enable `propose_delete_page` (recycle bin only, never books/shelves) |
 | `BOOKSTACK_CHAT_IMAGES` | `false` | Enable `POST /adjuntos` for chat screenshot uploads (max 8 MiB) |
-| `BOOKSTACK_REQUIRE_FORM` | `true` | Require MCP Elicitation modal (`false` for clients without Elicitation like Open WebUI `0.8.x`) |
+| `BOOKSTACK_REQUIRE_FORM` | `false` | Require MCP Elicitation modal (`true` recommended on Open WebUI `0.13+`; keep `false` on `0.8.x`) |
 | `BOOKSTACK_TICKET_PATTERN` | *(empty)* | Optional regex enforcing ticket IDs (e.g. `^INC\d{4,6}$`) |
 | `BOOKSTACK_PUBLIC_URL` | `BOOKSTACK_URL` | External URL used in page links when BookStack is reached via loopback/Docker |
 
@@ -145,7 +145,7 @@ Full reference: [docs/OPCIONES.md](docs/OPCIONES.md) · Example file: [mcp.env.e
 ```text
 mcp-bookstack/
 ├── src/
-│   ├── cli.mjs             # Entrypoint (--stdio, --http-bearer, --https mTLS)
+│   ├── cli.mjs             # Entrypoint (--stdio, --http, --https mTLS)
 │   ├── server.mjs          # MCP tools, Zod schemas & sealed confirmation forms
 │   ├── write.mjs           # Proposals, locks, batch apply, undo & conflict checks
 │   ├── html-edit.mjs       # Native WYSIWYG HTML editing & changelog
@@ -154,7 +154,7 @@ mcp-bookstack/
 │   ├── secrets.mjs         # Password, token, private key & URL credential guard
 │   ├── clean-image.mjs     # PNG/JPEG re-encoding & EXIF/metadata stripping
 │   └── bookstack-api.mjs   # Hardened BookStack REST client (SSRF/rate-limit safe)
-├── test/                   # 319 unit/integration tests + 23 hostile/ReDoS tests
+├── test/                   # 340+ unit/integration tests + 27 hostile/ReDoS tests
 ├── deploy/                 # Reverse proxy example (nginx)
 ├── examples/open-webui/    # Open WebUI screenshot filter
 ├── prompts/                # Optional assistant system prompt
@@ -167,7 +167,7 @@ mcp-bookstack/
 - **Audit logs & traceability:** [docs/AUDITORIA.md](docs/AUDITORIA.md)
 - **Using with AI agents:** [docs/AGENTES.md](docs/AGENTES.md)
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
-- **Run checks locally:** `npm run security:gate` (ESLint + Prettier + `npm audit` + 319 tests + 23 hostile tests)
+- **Run checks locally:** `npm run security:gate` (ESLint + Prettier + `npm audit` + 340+ tests + 27 hostile tests)
 
 ## License
 

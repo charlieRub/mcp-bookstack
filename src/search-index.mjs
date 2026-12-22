@@ -17,7 +17,7 @@ import {getHeapStatistics} from 'node:v8';
 import {aborted} from './errors.mjs';
 import {auxiliaryFetch, readBody} from './bookstack-api.mjs';
 import {DEFAULTS} from './config.mjs';
-import {fold, htmlToText, listHeadings, sanitizeForModel} from './text.mjs';
+import {fold, hasHiddenText, htmlToText, listHeadings, sanitizeForModel} from './text.mjs';
 
 /** ¿La línea abre un bloque de código, una lista de pasos o es el separador de una tabla? */
 const isRichLine = l =>
@@ -543,6 +543,7 @@ export class SectionIndex {
         intern,
       ),
       thin: chunks.reduce((n, c) => n + c.body.length, 0) < this.config.thin_page_chars,
+      hidden_text: hasHiddenText(full.html),
       // Palabras y raíces de la página entera, también de lo que no da resultados (títulos sin texto, «Registro de
       // cambios»): de ellas sale qué parte de una pregunta no aparece en ninguna página. Listas sin repetidos, en el
       // orden del texto; las búsquedas usan sus mapas globales (vocabulary y stemPages).

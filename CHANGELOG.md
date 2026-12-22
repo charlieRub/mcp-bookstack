@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased fixes (2026-12-21)
+## 0.6.2 (2026-12-22)
+
+- **Critical WYSIWYG fix (`raw_html`):** visual-editor edits and `deshacer` now read and edit BookStack's `raw_html` source instead of rendered `html`. BookStack page transclusions (`{{@N}}`) are preserved instead of flattened, preventing restricted included pages from leaking into edited pages. Attempting to edit text that belongs to a transcluded page returns a clear `INCLUDED_CONTENT` error pointing to the source page ID.
+- **Classic `stdio` elicitation:** clients on `stdio` that advertise `elicitation` capability now receive the server's confirmation form (`formAvailable` falls back to `server.server.getClientCapabilities()?.elicitation`).
+- **Additional notices:** `search` results flag pages containing CSS-hidden text (`aviso_texto_oculto`), and `propose_page_update` / `propose_new_page` warn when introducing external image URLs (`imagenes_externas` / `aviso_imagenes_externas`).
+- **Open WebUI filter (`filtro-capturas.py` `1.0.2`):** caches already-uploaded chat attachments by `(user, chat, sha256)` to avoid re-encoding/re-uploading previous images on every message, and enforces an 18 s total time budget per turn.
+- **Installer (`actualizar.sh`) & docs:** verifies image SHA-256 and waits for the MCP container's Docker `healthy` status; unifies version `0.6.2` across server, image, and package; fixes `README` defaults (`BOOKSTACK_REQUIRE_FORM=false`, `--http`, sequential batch behavior) and documents the single-token and confirmation models in `SECURITY.md`.
+
+## 0.6.1 (2026-12-21)
 
 - Index memory: the limit only counted pages, so a wiki with dense pages could exhaust the 384 MB heap of the image and crash in a loop. When the index would take more than 80% of the heap it is dropped, BookStack search is used instead and the log (`index_too_large`) explains how to give it more memory.
 - WYSIWYG pages: `tambien_en` now also lists the other pages that still contain the commands (code blocks) a proposal removes.

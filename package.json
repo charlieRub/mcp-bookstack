@@ -1,6 +1,6 @@
 {
   "name": "mcp-bookstack",
-  "version": "0.6.0",
+  "version": "0.6.2",
   "type": "module",
   "description": "MCP server for BookStack: search, read and safely update your wiki from any AI chat",
   "license": "MIT",

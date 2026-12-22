@@ -547,6 +547,7 @@ export class WriteService {
     };
     const existing = sources(current);
     const valid = new Map(texts.flatMap(t => [...sources(t)]).map(src => [src, null]));
+    const externalHosts = new Set();
     for (const src of valid.keys()) {
       const path = galleryPath(src);
       let ok;
@@ -567,10 +568,17 @@ export class WriteService {
         // Si la galería no responde no se sabe: se deja la imagen como está.
         const r = await this.api.get('image-gallery', {'filter[path]': path, count: 1}, {signal}).catch(() => null);
         ok = !r || (r.data ?? []).length > 0;
-      } else
-        ok =
-          /^data:image\//i.test(src) ||
-          (/^https?:\/\//i.test(src) && (!bases.some(b => src.startsWith(b.origin)) || /\/attachments\/\d+/.test(src)));
+      } else {
+        const isExternal = /^https?:\/\//i.test(src) && !bases.some(b => src.startsWith(b.origin));
+        if (isExternal) {
+          try {
+            externalHosts.add(new URL(src).host);
+          } catch {
+            // URL no estándar
+          }
+        }
+        ok = /^data:image\//i.test(src) || isExternal || (/^https?:\/\//i.test(src) && /\/attachments\/\d+/.test(src));
+      }
       valid.set(src, ok);
     }
     const missing = [];
@@ -615,15 +623,28 @@ export class WriteService {
     return {
       texts: out,
       uploads: toUpload,
-      detail: toUpload.length
-        ? [`Sube ${toUpload.length} captura(s) del chat: ${toUpload.map(x => `«${shorten(x.alt, 80)}»`).join(', ')}`]
-        : [],
+      detail: [
+        ...(toUpload.length
+          ? [`Sube ${toUpload.length} captura(s) del chat: ${toUpload.map(x => `«${shorten(x.alt, 80)}»`).join(', ')}`]
+          : []),
+        ...(externalHosts.size
+          ? [
+              `Enlaza imágenes externas (${[...externalHosts].join(', ')}): el navegador de cada lector hará peticiones a ese servidor.`,
+            ]
+          : []),
+      ],
       notice: {
         ...(toUpload.length
           ? {
               capturas_del_chat: toUpload.map(x => `adjunto:${x.n}: ${x.alt}`),
               aviso_subida:
                 'Estas capturas se suben a BookStack al aceptar. Di a la persona cuáles son y en qué paso van, y que compruebe que no se ve en ellas ninguna contraseña.',
+            }
+          : {}),
+        ...(externalHosts.size
+          ? {
+              imagenes_externas: [...externalHosts],
+              aviso_imagenes_externas: `La propuesta enlaza imágenes de otro servidor (${[...externalHosts].join(', ')}). Quien abra la página cargará esas imágenes desde fuera de BookStack; avisa a la persona antes de guardar.`,
             }
           : {}),
         ...(left.length && (toUpload.length || attached || missing.length)
@@ -654,6 +675,7 @@ export class WriteService {
           'No hay un cambio reciente de esta persona en esa página que se pueda deshacer desde aquí. Se puede restaurar una revisión anterior en BookStack, en el historial de la página. Una página recién creada no se deshace: la borra el responsable del libro.',
         );
       const page = await this.api.get(`pages/${page_id}`, {}, {signal});
+      if (typeof page.raw_html === 'string') page.html = page.raw_html;
       await this.allowed(page.book_id, signal);
       if (page.revision_count !== u.revision)
         throw new AppError(
@@ -815,6 +837,11 @@ export class WriteService {
           `No existe la página ${page_id}. Usa el id numérico que devuelve search (búscala primero); no inventes IDs.`,
         );
       }
+      // En páginas del editor visual, BookStack devuelve `raw_html` (la fuente con inclusiones {{@N}} intactas)
+      // y `html` (ya renderizado, con inclusiones expandidas con los permisos del token). Editar siempre `raw_html`
+      // evita aplanar inclusiones y exponer contenido restringido.
+      const renderedHtml = typeof page.html === 'string' ? page.html : '';
+      if (typeof page.raw_html === 'string') page.html = page.raw_html;
       await this.allowed(page.book_id, signal);
       const chapterTarget =
         chapter_id !== undefined || chapter_name !== undefined
@@ -859,7 +886,22 @@ export class WriteService {
           this.checkText(
             String(op.markdown ?? '') + '\n' + String(op.replace ?? '') + '\n| ' + (op.row ?? []).join(' | ') + ' |',
           );
-          const r = applyHtmlOp(curHtml, op);
+          let r;
+          try {
+            r = applyHtmlOp(curHtml, op);
+          } catch (err) {
+            if (err instanceof AppError && /\{\{\s*@\d+/.test(origHtml) && renderedHtml && renderedHtml !== origHtml) {
+              const target = String(op.find ?? op.heading ?? '').trim();
+              if (target && htmlOutline(renderedHtml).includes(target) && !htmlOutline(origHtml).includes(target)) {
+                const refs = [...new Set([...origHtml.matchAll(/\{\{\s*@(\d+)/g)].map(m => m[1]))];
+                throw new AppError(
+                  'INCLUDED_CONTENT',
+                  `«${shorten(target, 120)}» no pertenece a esta página: viene incluido desde otra página mediante ${refs.map(id => `{{@${id}}}`).join(', ')}. Edita la página de origen (${refs.map(id => `id ${id}`).join(', ')}) para modificarlo sin romper la inclusión.`,
+                );
+              }
+            }
+            throw err;
+          }
           repeatedRows.push(...(r.repetidas ?? []));
           if (r.dentro_de) inSubsection.push([op.heading, r.dentro_de]);
           this.checkActiveHtml([curHtml], [r.html], {html: true});
