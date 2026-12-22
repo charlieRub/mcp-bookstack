@@ -6,7 +6,7 @@
 name: mcp-bookstack
 services:
   mcp-bookstack:
-    image: mcp-bookstack:0.7.0
+    image: mcp-bookstack:0.7.1
     build: .
     container_name: mcp-bookstack
     restart: unless-stopped

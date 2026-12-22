@@ -240,9 +240,12 @@ export class WriteService {
           this.api
             .get(`books/${id}`, {}, {signal})
             .then(b => ({id, nombre: b.name}))
-            .catch(() => ({id, nombre: '(sin acceso)'})),
+            // Con token personal no se nombran libros que esta persona no ve, ni siquiera por su número.
+            .catch(e =>
+              this.credential && ['NOT_FOUND', 'ACCESS_DENIED'].includes(e?.code) ? null : {id, nombre: '(sin acceso)'},
+            ),
         ),
-      );
+      ).then(list => list.filter(Boolean));
     }
     return this.books;
   }
@@ -255,7 +258,7 @@ export class WriteService {
       const list = (await this.allowedBooks(signal)).map(b => `${b.id} «${b.nombre}»`).join(', ');
       throw new AppError(
         'WRITE_NOT_ALLOWED',
-        `No se permite escribir en el libro ${bookId}. Libros donde sí se puede escribir: ${list}. Si el cambio es para esos libros, usa su book_id. Si la página está en otro libro, no crees una copia: dile a la persona que ese libro no se edita desde el asistente y que pida el cambio a su responsable.`,
+        `No se permite escribir en el libro ${bookId}. Libros donde sí se puede escribir: ${list || 'ninguno que vea esta persona'}. Si el cambio es para esos libros, usa su book_id. Si la página está en otro libro, no crees una copia: dile a la persona que ese libro no se edita desde el asistente y que pida el cambio a su responsable.`,
       );
     }
   }
@@ -680,6 +683,12 @@ export class WriteService {
         throw new AppError(
           'NOTHING_TO_UNDO',
           'No hay un cambio reciente de esta persona en esa página que se pueda deshacer desde aquí. Se puede restaurar una revisión anterior en BookStack, en el historial de la página. Una página recién creada no se deshace: la borra el responsable del libro.',
+        );
+      // El texto guardado es lo que veía otra cuenta de BookStack: con esta puede no tener derecho a verlo.
+      if (u.credential !== this.credential)
+        throw new AppError(
+          'ACCESS_DENIED',
+          'El token de BookStack de esta persona ha cambiado desde que guardó ese cambio, así que no se puede deshacer desde aquí. Se puede restaurar una revisión anterior en BookStack, en el historial de la página.',
         );
       const page = await this.api.get(`pages/${page_id}`, {}, {signal});
       if (typeof page.raw_html === 'string') page.html = page.raw_html;
@@ -2229,7 +2238,8 @@ export class WriteService {
     }
     if (p.shelf_id && !p.placed) {
       // BookStack sustituye la lista entera de libros del estante: se lee justo antes y se añade el nuevo.
-      // Requisito: el usuario del MCP debe ver todos los libros del estante (los que no vea se quitarían de él).
+      // Los libros del estante que esta cuenta no ve no salen en la lista. BookStack 25.11 y posteriores los conservan
+      // (BookshelfRepo::updateBooks); en versiones anteriores, enviar la lista sin ellos los quita del estante.
       p.placing = true;
       const shelf = await this.api.get(`shelves/${p.shelf_id}`, {}, {signal}).catch(e => {
         throw new AppError(
@@ -2379,6 +2389,7 @@ export class WriteService {
       this.undo.set(page.id, {
         ...p.previo,
         owner: p.owner ?? null,
+        credential: p.credential,
         isHtml: Boolean(p.isHtml),
         markdown: p.origMarkdown,
         cambio: p.cambio,

@@ -1,15 +1,20 @@
 # Guía para auditar el MCP
 
-Son unas 5.000 líneas de JavaScript sin compilar, con cuatro dependencias directas de producción y versiones exactas. Esta guía dice dónde está cada control y qué test lo demuestra.
+Son unas 10.000 líneas de JavaScript sin compilar, con cuatro dependencias directas de producción y versiones exactas. Esta guía dice dónde está cada control y qué test lo demuestra.
 
 ## Mapa del código
 
 ```
 cli.mjs              arranque y --config
+  ├─ tokens-cli.mjs      orden «tokens»: altas, bajas y comprobación
   ├─ config.mjs          todas las opciones, en una tabla
   ├─ http-bearer.mjs     modo --http: token Bearer
   ├─ https.mjs           modo --https: certificado de cliente
   └─ mcp-handler.mjs     lo común de ambos
+       ├─ identity.mjs       quién pregunta: JWT de Open WebUI o cabecera
+       ├─ user-tokens.mjs    con qué cuenta de BookStack se le atiende
+       │    ├─ tokens-file.mjs   lee y sustituye el archivo de tokens
+       │    └─ user-index.mjs    índice con solo sus páginas
        └─ server.mjs         herramientas que ve el modelo, plazos y auditoría
             ├─ service.mjs       consulta y avisos de lo no documentado
             │    ├─ search-index.mjs  índice por secciones
@@ -48,6 +53,11 @@ Orden de lectura recomendado: `bookstack-api.mjs`, `write.mjs` (desde `class Wri
 | Cerrar el formulario de confirmación no guarda nada ni se cuenta como un rechazo | `server.mjs` · `apply_change` | `http-bearer.test` «Formulario de confirmación» |
 | No se guardan secretos | `secrets.mjs` · `findSecret` | `write.test` «Bloquea secretos», «ningún formato habitual esquiva el detector» |
 | Token Bearer comparado en tiempo constante; `Host` y `Origin` comprobados | `http-bearer.mjs` (`timingSafeEqual`); `mcp-handler.mjs` · `checkRequest` | `http-bearer.test` |
+| Con archivo de tokens, quien no está en él no usa el token común | `config.mjs` · `validateConfig`; `user-tokens.mjs` · `tokenFor` | `user-tokens.test` «Modo estricto» |
+| Cada persona busca, lee y ve capturas solo de lo que BookStack le enseña | `user-tokens.mjs` · `UserSession`; `user-index.mjs` | `user-tokens.test` «Aislamiento con índice», «recent_changes y get_image» |
+| Con `MCP_USER_JWT_SECRET`, la identidad sale solo de un JWT HS256 válido | `identity.mjs` · `verifyUserJwt` | `user-tokens.test` «JWT de Open WebUI», «la identidad sale solo del JWT» |
+| Una propuesta o un «deshacer» no se usa con otra cuenta de BookStack | `write.mjs` · `getLiveProposal`, `proposeUndo` (`credential`) | `user-tokens.test` «si el token cambia», «Deshacer» |
+| El archivo de tokens se sustituye entero, con permisos 600, y ninguna orden enseña un secreto | `tokens-file.mjs` · `replaceTokensFile`; `tokens-cli.mjs` | `user-tokens.test` «CLI tokens», «Sustituir el archivo» |
 | Si el token se revoca, el índice se vacía | `search-index.mjs` · `clearAll` | `search-index.test` «vacía memoria» |
 | Las personas tienen prioridad y cupo frente al indexado | `bookstack-api.mjs` · `Limiter`, `RateLimitBudget` | `concurrency.test` |
 | Ningún texto puede bloquear el servidor | `secrets.mjs`, `text.mjs`, `images.mjs` (repeticiones con tope) | `test/hostile.mjs` |
@@ -72,6 +82,7 @@ Una línea JSON por evento, en stderr (`docker logs mcp-bookstack`). Sin consult
 | `bookstack_write` | Algo se guardó en BookStack | `change_id`, `usuario`, `kind`, `page_id` o `chapter_id`, `revision`, `confirmacion` |
 | `bookstack_write` con `resultado: "incierto"` | No se sabe si se guardó: hay que revisarlo | `ruta`, `error` |
 | `index_refresh`, `index_error`, `index_revoked` | Estado del índice | `pages`, `failed`, `message` |
+| `user_tokens_error`, `user_view_stale`, `user_view_degraded` | Archivo de tokens que no vale; búsqueda con lista anterior o sin índice | `motivo`, `message` |
 | `hueco_documentacion` | Tema no documentado | `tema`, `motivo` |
 
 Seguir un cambio, de la propuesta a lo guardado:

@@ -5,7 +5,8 @@ import {OPTION_GROUPS} from '../src/config.mjs';
 
 const celda = v => String(v).replace(/\|/g, '\\|').replace(/\n/g, '\\n');
 const defecto = t =>
-  t.required
+  t.defaultText ??
+  (t.required
     ? '**obligatoria**'
     : t.requiredUnless
       ? `**obligatoria** salvo con \`${t.requiredUnless}\``
@@ -15,7 +16,7 @@ const defecto = t =>
           ? t.def.length
             ? 'todas'
             : 'vacío'
-          : `\`${t.def}\``;
+          : `\`${t.def}\``);
 
 export function generar() {
   const total = Object.values(OPTION_GROUPS).reduce((n, g) => n + Object.keys(g).length, 0);
@@ -41,6 +42,17 @@ export function generar() {
       ),
       '',
     ]),
+    '## Tokens por persona desde la terminal',
+    '',
+    'En Docker, delante: `docker compose exec mcp-bookstack`. Usan `--file <ruta>`, `BOOKSTACK_USER_TOKENS_FILE` o `/data/user-tokens.json`, y nunca muestran un secreto.',
+    '',
+    '| Orden | Qué hace |',
+    '|---|---|',
+    '| `node src/cli.mjs tokens set <correo>` | Alta o cambio de token. Lo pide sin mostrarlo (o `--token <id:secreto>`, o por la entrada) y lo prueba contra BookStack (salvo con `--no-verify`). |',
+    '| `node src/cli.mjs tokens remove <correo>` | Baja. |',
+    '| `node src/cli.mjs tokens list` | Correos y principio del ID de su token. |',
+    '| `node src/cli.mjs tokens check` | Revisa el archivo y prueba cada token. Termina con 1 si algo falla. |',
+    '',
     '## Arranque y red',
     '',
     '| Variable | Para qué sirve |',

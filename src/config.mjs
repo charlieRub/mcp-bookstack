@@ -55,6 +55,18 @@ const secret = max => ({
   secret: true,
   limits: `hasta ${max} caracteres, sin tildes ni saltos de línea`,
 });
+// Secreto con el que se comprueba una firma: corto se podría adivinar probando.
+const signingKey = () => ({
+  zod: z
+    .string()
+    .trim()
+    .min(32)
+    .max(1000)
+    .regex(/^[\x20-\x7e]+$/),
+  parse: v => v,
+  secret: true,
+  limits: '32 caracteres o más, sin tildes ni saltos de línea',
+});
 const splitList = v => v.split(/[\s,;]+/).filter(Boolean);
 const people = () => ({
   zod: z.array(z.string().regex(/^(?:\*|[^\s@*]+)@[^\s@*]+$/)).max(500),
@@ -126,12 +138,22 @@ export const OPTION_GROUPS = {
     user_tokens_file: [
       'BOOKSTACK_USER_TOKENS_FILE',
       text(500),
-      'JSON con permisos 600 que asigna a cada correo su token: {"ana@example.com": "id:secreto"}, o {"token_id", "token_secret"} como valor. La persona se identifica por X-OpenWebUI-User-Email. Se relee solo al cambiar.',
+      'JSON con permisos 600 que asigna a cada correo su token: {"ana@example.com": "id:secreto"}, o {"token_id", "token_secret"} como valor. La persona se identifica por el correo que envía Open WebUI. Se relee solo al cambiar. Se administra con «node src/cli.mjs tokens».',
     ],
     require_user_token: [
       STRICT,
-      boolean(false),
-      'Exige un token personal: sin él, la petición se rechaza (USER_TOKEN_REQUIRED) y nunca se usa el token común, que pasa a ser opcional (si se da, solo sirve para construir el índice).',
+      {...boolean(false), defaultText: '`true` con `BOOKSTACK_USER_TOKENS_FILE`; si no, `false`'},
+      'Exige un token personal: sin él, la petición se rechaza (USER_TOKEN_REQUIRED) y nunca se usa el token común, que pasa a ser opcional (si se da, solo sirve para construir el índice). Con archivo de tokens se activa solo; false hace que quien no esté en él use el token común.',
+    ],
+    user_token_help: [
+      'BOOKSTACK_USER_TOKEN_HELP',
+      text(300),
+      'Texto que se añade al error de quien no tiene token, para decirle a quién acudir (p. ej. «Pide tu alta al equipo de IT»).',
+    ],
+    user_jwt_secret: [
+      'MCP_USER_JWT_SECRET',
+      signingKey(),
+      'El mismo valor que FORWARD_USER_INFO_HEADER_JWT_SECRET en Open WebUI. Con él, cada llamada debe traer un X-OpenWebUI-User-Jwt válido (HS256) y las cabeceras planas de usuario dejan de contar. Sin él, se usa X-OpenWebUI-User-Email.',
     ],
   },
   'Permisos y escritura': {
@@ -440,6 +462,8 @@ function explainIssues(issues) {
 }
 
 export function validateConfig(input) {
+  // Con archivo de tokens, quien no está en él no entra: heredar el token común le daría permisos que nadie le ha dado.
+  if (input?.user_tokens_file && input.require_user_token === undefined) input = {...input, require_user_token: true};
   const result = schema.safeParse(input);
   if (!result.success) fail(`Configuración inválida. ${explainIssues(result.error.issues)}.`);
   const config = result.data;
@@ -491,7 +515,7 @@ export function validateConfig(input) {
   return Object.freeze(config);
 }
 
-function readConfigFile(path) {
+export function readConfigFile(path) {
   try {
     const stat = fs.statSync(path);
     if (!stat.isFile() || (process.platform !== 'win32' && stat.mode & 0o077)) throw new Error();
@@ -556,6 +580,21 @@ export function loadConfig(env = process.env) {
     fail('BOOKSTACK_PROFILE solo admite "local".');
   }
   return validateConfig(values);
+}
+
+/** Combinaciones válidas que conviene revisar. Se escriben en el registro al arrancar y con --config. */
+export function configWarnings(config) {
+  return [
+    // Con archivo, el modo estricto solo se apaga pidiéndolo.
+    config.user_tokens_file &&
+      !config.require_user_token &&
+      `${STRICT}=false con BOOKSTACK_USER_TOKENS_FILE: quien no esté en el archivo (una baja, un alta pendiente o un correo mal escrito) usará el token común, con todo lo que este puede leer y escribir. Quita esa variable para que se le rechace.`,
+    // Quien envía su propia cabecera conoce el token Bearer, y con él podría decir que es cualquier correo del archivo.
+    config.user_tokens_file &&
+      config.allow_user_token_header &&
+      !config.user_jwt_secret &&
+      'Cabecera y archivo de tokens a la vez: quien conozca el token Bearer puede presentarse con el correo de otra persona del archivo. No lo repartas; para conexiones personales usa otra instancia, sin archivo.',
+  ].filter(Boolean);
 }
 
 /** Configuración efectiva para auditar (`--config`): qué vale cada ajuste y si se ha cambiado. Sin secretos. */

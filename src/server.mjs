@@ -17,10 +17,11 @@ import {WikiStructure} from './structure.mjs';
 import {findSecret} from './secrets.mjs';
 import {MAX_IMAGES} from './images.mjs';
 import {stripInvisible} from './text.mjs';
-import {inList, normalizeEmail} from './config.mjs';
+import {hasUserTokens, inList} from './config.mjs';
 import {countMisses, createProposalStore} from './proposal-store.mjs';
 import {TOKEN_HEADER, UserSessions} from './user-tokens.mjs';
 import {AppError, jsonLine, writeLog, publicError} from './errors.mjs';
+import {identityFrom} from './identity.mjs';
 
 const id = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const offset = z.number().int().min(0).max(10000000).default(0);
@@ -140,7 +141,19 @@ export function createServer(
 ) {
   // Con ENABLE_FORWARD_USER_INFO_HEADERS, Open WebUI dice quién pregunta, en qué chat y en qué mensaje.
   const header = (ctx, newName) => String(ctx?.http?.req?.headers?.get?.(newName) ?? '').slice(0, 200);
-  const userOf = ctx => normalizeEmail(header(ctx, 'x-openwebui-user-email'));
+  // Se comprueba una vez por petición: un JWT que caduca a mitad de una operación larga no cambia de dueño lo que está en curso.
+  const identities = new WeakMap(); // petición → identidad
+  const identityOf = ctx => {
+    const req = ctx?.http?.req;
+    if (!req) return {email: '', name: ''}; // stdio: no hay cabeceras
+    if (!identities.has(req))
+      identities.set(
+        req,
+        identityFrom(name => req.headers?.get?.(name), config),
+      );
+    return identities.get(req);
+  };
+  const userOf = ctx => identityOf(ctx).email;
   // El sello caduca con la propuesta: un formulario abierto un rato no da error, se vuelve a pedir si hace falta.
   const formTtlMs = Math.max(60_000, Number(config.proposal_ttl_ms) || 900_000);
   const formState = createRequestStateCodec({
@@ -196,21 +209,13 @@ export function createServer(
       ctx?.mcpReq?.envelope?.['io.modelcontextprotocol/clientCapabilities']?.elicitation ??
       (!ctx?.http && server.server.getClientCapabilities()?.elicitation),
     );
-  // El nombre puede llegar codificado como URL; solo se usa para el autor del «Registro de cambios».
-  // Cada persona elige el suyo en el chat: sin etiquetas HTML ni saltos de línea.
-  const personName = raw => {
-    let name = raw;
-    try {
-      name = decodeURIComponent(raw);
-    } catch {
-      // no venía codificado
-    }
-    return name.replace(/[<>\p{Cc}]+/gu, ' ').trim();
-  };
+  // El nombre solo se usa para el autor del «Registro de cambios». Cada persona elige el suyo en el chat: sin etiquetas HTML
+  // ni saltos de línea.
+  const personName = raw => raw.replace(/[<>\p{Cc}]+/gu, ' ').trim();
   const originOf = ctx => ({
     chat: header(ctx, 'x-openwebui-chat-id') || undefined,
     mensaje: header(ctx, 'x-openwebui-message-id') || undefined,
-    nombre: personName(header(ctx, 'x-openwebui-user-name')) || undefined,
+    nombre: personName(identityOf(ctx).name) || undefined,
   });
   const contextSignal = ctx => ctx?.mcpReq?.signal ?? ctx?.signal;
 
@@ -287,8 +292,10 @@ export function createServer(
     const deadline = AbortSignal.timeout(config.operation_timeout_ms);
     const clientSignal = contextSignal(ctx);
     const signal = clientSignal ? AbortSignal.any([clientSignal, deadline]) : deadline;
+    const identity = identityOf(ctx);
     let envelope, access;
     try {
+      if (identity.error) throw identity.error;
       if (!inList(config.allowed_users, userOf(ctx)))
         throw new AppError(
           'USER_NOT_ALLOWED',
@@ -347,6 +354,7 @@ export function createServer(
         ...(n !== undefined ? {resultados: n} : {}),
         ...(d?.cobertura ? {cobertura: d.cobertura.estado} : {}),
         ...(user ? {usuario: user} : {}),
+        ...(identity.reason ? {motivo: identity.reason} : {}),
         ...(access?.source ? {token_personal: access.source} : {}),
         ...(d?.change_id ? {change_id: d.change_id} : {}), // enlaza propuesta → bookstack_write
         ...(shape ? {forma: shape} : {}),
@@ -850,7 +858,7 @@ export function createServer(
 
     wtool(
       'propose_new_page',
-      `Prepara contenido nuevo sin crearlo todavía: una página (kind="page"), un capítulo ("chapter"), un libro ("book") o un estante ("shelf"). Si no sabes dónde va, mira antes wiki_map. Opciones: en un capítulo existente (chapter_id); en un capítulo nuevo de un libro existente (chapter_name + create_chapter=true); en un libro nuevo (book_name + create_book=true, con shelf_id o shelf_name). Todo lo que haga falta se crea con UNA sola propuesta, no hagas una por pieza. El servidor no crea un capítulo, libro o estante que ya exista y avisa de los de nombre parecido. ${config.write_all ? 'Se puede escribir en cualquier libro que permita BookStack.' : config.write_shelves?.length ? 'Se puede escribir en los libros con editable=true de wiki_map, y crear libros en sus estantes.' : `Libros donde se puede escribir (book_id): ${config.write_books.join(', ')}; también vale book_name.`} Para actualizar un capítulo por chapter_id usa kind="chapter". Devuelve change_id y lo propuesto para que la persona lo revise y elija otro sitio si quiere. Si el texto lleva algo que la persona no te ha dado ni está en la wiki (requisitos, avisos, valores), dile qué has añadido. Capturas que la persona adjunta en el chat: si llevan número (adjunto:1, adjunto:2…), pon cada una en su paso con ![qué se ve](adjunto:1) y se suben a BookStack al aceptar; valen las de cualquier mensaje de este chat. Si no llevan número no se pueden subir: pon ![qué se ve](captura) en su paso, di cuántas son en attached_images y quedarán marcadas como pendientes. Escribe además en el texto los valores que se leen en ellas. No pongas capturas que no te ha dado.`,
+      `Prepara contenido nuevo sin crearlo todavía: una página (kind="page"), un capítulo ("chapter"), un libro ("book") o un estante ("shelf"). Si no sabes dónde va, mira antes wiki_map. Opciones: en un capítulo existente (chapter_id); en un capítulo nuevo de un libro existente (chapter_name + create_chapter=true); en un libro nuevo (book_name + create_book=true, con shelf_id o shelf_name). Todo lo que haga falta se crea con UNA sola propuesta, no hagas una por pieza. El servidor no crea un capítulo, libro o estante que ya exista y avisa de los de nombre parecido. ${config.write_all ? 'Se puede escribir en cualquier libro que permita BookStack.' : config.write_shelves?.length ? 'Se puede escribir en los libros con editable=true de wiki_map, y crear libros en sus estantes.' : hasUserTokens(config) ? 'Se puede escribir en los libros con editable=true de wiki_map; también vale book_name.' : `Libros donde se puede escribir (book_id): ${config.write_books.join(', ')}; también vale book_name.`} Para actualizar un capítulo por chapter_id usa kind="chapter". Devuelve change_id y lo propuesto para que la persona lo revise y elija otro sitio si quiere. Si el texto lleva algo que la persona no te ha dado ni está en la wiki (requisitos, avisos, valores), dile qué has añadido. Capturas que la persona adjunta en el chat: si llevan número (adjunto:1, adjunto:2…), pon cada una en su paso con ![qué se ve](adjunto:1) y se suben a BookStack al aceptar; valen las de cualquier mensaje de este chat. Si no llevan número no se pueden subir: pon ![qué se ve](captura) en su paso, di cuántas son en attached_images y quedarán marcadas como pendientes. Escribe además en el texto los valores que se leen en ellas. No pongas capturas que no te ha dado.`,
       z
         .object({
           kind: z.enum(['page', 'chapter', 'book', 'shelf']).default('page'),

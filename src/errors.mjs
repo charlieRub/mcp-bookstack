@@ -17,12 +17,13 @@ export function aborted(signal) {
 }
 /**
  * Última barrera del registro: nada escribe credenciales en él, pero si un cambio futuro copiara unas cabeceras, el valor de
- * X-BookStack-Token y de «Authorization: Token id:secreto» saldría tachado.
+ * X-BookStack-Token, el de «Authorization: Token id:secreto» y un JWT de Open WebUI saldrían tachados.
  */
 export const redactTokens = text =>
   text
     .replace(/(x-bookstack-token["'\\]{0,4}\s{0,4}[:=,]\s{0,4}["'\\]{0,4})[^\s"'\\]+/gi, '$1[oculto]')
-    .replace(/(\btoken\s{1,4})[^\s"'\\:]{1,500}:[^\s"'\\]+/gi, '$1[oculto]');
+    .replace(/(\btoken\s{1,4})[^\s"'\\:]{1,500}:[^\s"'\\]+/gi, '$1[oculto]')
+    .replace(/\beyJ[\w-]{5,2000}\.[\w-]{5,4000}\.[\w-]{0,200}/g, '[oculto]');
 /**
  * Una línea JSON que se puede ver en una terminal: JSON ya escapa los saltos y ESC, pero no los controles de 8 bits (U+009B
  * también abre una secuencia de terminal), los separadores de línea Unicode ni las marcas que invierten el texto.

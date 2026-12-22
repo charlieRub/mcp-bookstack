@@ -25,6 +25,24 @@ const ERROR_CODES = {
 };
 const errorCodeFor = status => ERROR_CODES[status] ?? (status >= 500 ? 'UPSTREAM_ERROR' : 'REJECTED');
 const TRANSIENT_STATUSES = [429, 502, 503, 504];
+const MAX_ERROR_BYTES = 8192;
+
+// BookStack traduce sus errores a su idioma (unos 40). En todos, el de una cuenta sin acceso a la API nombra la «API» y el de
+// un token caducado no; estas son las raíces con las que cada idioma dice que ha caducado (lang/*/errors.php, v26.09).
+const EXPIRED =
+  /expir|caduca|abgelaufen|scaduto|verlopen|wygas|vyprš|istek|истек|закінчився|не е валиден|udløbet|utløpt|löpt ut|vanhentunut|aegunud|izbeidzies|baigė galioti|lejárt|pretečen|útrunnin|dod i ben|kedaluwarsa|doldu|tugagan|hết hạn|λήξει|期限切れ|过期|過期|만료|หมดอายุ|समाप्त|انتهت|منقضی/iu;
+/** Motivo de un 403 según el cuerpo de la respuesta, que nunca se copia a ningún sitio. undefined si no se reconoce. */
+export function forbiddenReason(body) {
+  let message;
+  try {
+    message = JSON.parse(body)?.error?.message;
+  } catch {
+    return undefined; // no es de BookStack: un proxy o un cortafuegos
+  }
+  if (typeof message !== 'string' || !message) return undefined;
+  if (/API/.test(message)) return 'NO_API_PERMISSION';
+  return EXPIRED.test(message) ? 'TOKEN_EXPIRED' : 'FORBIDDEN';
+}
 
 /**
  * Reparte las peticiones simultáneas a BookStack. Las personas van primero: el indexado («fondo») solo avanza si nadie
@@ -90,7 +108,8 @@ export class Limiter {
 
 const MINUTE_MS = 60000;
 /**
- * BookStack limita las peticiones por minuto de cada token (180 por defecto). Cuando queda menos de un tercio del cupo,
+ * BookStack limita las peticiones por minuto de cada dirección de origen (180 por defecto): el cupo es de todas las personas
+ * juntas, tengan o no su propio token. Cuando queda menos de un tercio del cupo,
  * el indexado se detiene hasta el minuto siguiente: lo que queda es para las personas.
  */
 export class RateLimitBudget {
@@ -214,19 +233,29 @@ export class BookStackApi {
     return Object.assign(own, {limiter: this.limiter, budget: this.budget, personal: true});
   }
 
-  /** Error por una respuesta de BookStack. Con un token personal dice de quién es el permiso que falta. */
-  rejected(status, action, retryable = false) {
+  /** Error por una respuesta de BookStack. Con un token personal dice de quién es el permiso que falta. body: solo para un 403. */
+  rejected(status, action, {retryable = false, body} = {}) {
+    const reason = status === 401 ? 'TOKEN_REVOKED' : status === 403 ? forbiddenReason(body) : undefined;
+    const error = (code, message) => Object.assign(new AppError(code, message, retryable), {reason});
     if (this.personal && status === 401)
-      return new AppError(
+      return error(
         'ACCESS_DENIED',
         'BookStack no acepta el token personal de esta persona: está revocado, ha cambiado o está mal copiado. Díselo para que ponga uno vigente o lo pida al administrador.',
       );
-    if (this.personal && status === 403)
-      return new AppError(
-        'ACCESS_DENIED',
-        `BookStack rechazó la ${action} (HTTP 403): la cuenta de esta persona no tiene permiso, o su token ha caducado.`,
-      );
-    return new AppError(errorCodeFor(status), `BookStack rechazó la ${action} (HTTP ${status}).`, retryable);
+    if (status !== 403) return error(errorCodeFor(status), `BookStack rechazó la ${action} (HTTP ${status}).`);
+    const whose = this.personal ? 'de esta persona' : 'del servidor';
+    const why = {
+      TOKEN_EXPIRED: `el token de BookStack ${whose} ha caducado. Hace falta uno nuevo: díselo para que lo pida al administrador.`,
+      NO_API_PERMISSION: `la cuenta ${whose} no tiene en BookStack el permiso «API de sistema de acceso» (Access system API). Díselo para que lo pida al administrador.`,
+      FORBIDDEN: `la cuenta ${whose} no tiene permiso para esto en BookStack.`,
+    }[reason];
+    if (why) return error('ACCESS_DENIED', `BookStack rechazó la ${action} (HTTP 403): ${why}`);
+    return error(
+      'ACCESS_DENIED',
+      this.personal
+        ? `BookStack rechazó la ${action} (HTTP 403): la cuenta de esta persona no tiene permiso, o su token ha caducado.`
+        : `BookStack rechazó la ${action} (HTTP 403).`,
+    );
   }
 
   async close() {
@@ -283,7 +312,7 @@ export class BookStackApi {
           'No se pudo completar la escritura en BookStack; compruebe si se aplicó antes de repetir.',
         );
       }
-      if (!ok) throw this.rejected(status, 'escritura');
+      if (!ok) throw this.rejected(status, 'escritura', {body: text});
       return text.trim() ? parseJson(text) : {};
     }, signal);
   }
@@ -304,7 +333,8 @@ export class BookStackApi {
         const r = await this.limiter.run(() => this.fetchOnce(url, options, signal), signal, options.background);
         if (r.ok) return r.data;
         const isTransient = TRANSIENT_STATUSES.includes(r.status);
-        if (!isTransient || attempt >= this.config.max_retries) throw this.rejected(r.status, 'consulta', isTransient);
+        if (!isTransient || attempt >= this.config.max_retries)
+          throw this.rejected(r.status, 'consulta', {retryable: isTransient, body: r.body});
         const delay = retryDelay(r.retryAfter, attempt);
         // BookStack suele pedir que se espere hasta el minuto siguiente: si no cabe en el plazo, se dice ya.
         if (!options.background && Date.now() - start + delay >= this.config.request_budget_ms)
@@ -332,8 +362,12 @@ export class BookStackApi {
       this.budget.update(response.headers, response.status);
       if (!response.ok) {
         const retryAfter = response.headers.get('retry-after');
-        await response.body?.cancel();
-        return {ok: false, status: response.status, retryAfter};
+        // Un 403 dice en el cuerpo si el token ha caducado o falta un permiso. Si no se puede leer, se queda sin motivo.
+        let body;
+        if (response.status === 403)
+          body = await readBody(response, MAX_ERROR_BYTES, signal).then(String, () => undefined);
+        else await response.body?.cancel();
+        return {ok: false, status: response.status, retryAfter, body};
       }
       const raw = await readBody(response, options.maxBytes ?? this.config.max_response_bytes, signal);
       return {

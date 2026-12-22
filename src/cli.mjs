@@ -1,18 +1,21 @@
 #!/usr/bin/env node
 // Arranque. Modos: stdio (por defecto), --http (token Bearer), --https (mTLS).
 //   --config   muestra la configuración efectiva, sin secretos, y termina. No contacta con BookStack.
+//   tokens     administra el archivo de tokens por persona (tokens-cli.mjs) y termina.
 import fs from 'node:fs';
 import {serveStdio, StdioServerTransport} from '@modelcontextprotocol/server/stdio';
 import {BookStackApi} from './bookstack-api.mjs';
 import {SectionIndex} from './search-index.mjs';
 import {startHttps} from './https.mjs';
 import {startHttpBearer} from './http-bearer.mjs';
-import {describeConfig, loadConfig, unknownVariables} from './config.mjs';
+import {configWarnings, describeConfig, loadConfig, unknownVariables} from './config.mjs';
 import {createServer} from './server.mjs';
 import {WikiStructure} from './structure.mjs';
 import {createProposalStore} from './proposal-store.mjs';
 import {maxBodyBytes} from './mcp-handler.mjs';
 import {AppError, writeLog, publicError} from './errors.mjs';
+import {runTokens} from './tokens-cli.mjs';
+import {UserTokensFile} from './user-tokens.mjs';
 
 /** Modo HTTP configurado con variables: MCP_HOST, MCP_PORT, MCP_BEARER_TOKEN[_FILE], MCP_ALLOWED_HOSTS. */
 function httpFromEnv(env) {
@@ -46,7 +49,10 @@ function readJsonFile(variable) {
 function startStdio(config) {
   // En stdio no hay cabeceras: nadie podría presentar su token.
   if (config.require_user_token)
-    throw new AppError('CONFIG', 'BOOKSTACK_REQUIRE_USER_TOKEN solo vale en los modos de red (--http o --https).');
+    throw new AppError(
+      'CONFIG',
+      'BOOKSTACK_REQUIRE_USER_TOKEN solo vale en los modos de red (--http o --https), y BOOKSTACK_USER_TOKENS_FILE lo activa. En stdio, quita las dos variables: el token de la configuración es el de quien lo ejecuta.',
+    );
   const api = new BookStackApi(config);
   const index =
     config.stdio_index && config.index_enabled ? new SectionIndex(api, config, writeLog).start() : undefined;
@@ -87,15 +93,16 @@ function main() {
       message: 'Variables que no existen y no se aplican (¿errata?)',
       variables: unknown,
     });
-  // Quien envía su propia cabecera conoce el token Bearer, y con él podría decir que es cualquier correo del archivo.
-  if (config.allow_user_token_header && config.user_tokens_file)
-    writeLog({
-      event: 'config_warning',
-      message:
-        'Cabecera y archivo de tokens a la vez: quien conozca el token Bearer puede presentarse con el correo de otra persona del archivo. No lo repartas; para conexiones personales usa otra instancia, sin archivo.',
-    });
-  if (process.argv.includes('--config'))
+  for (const message of configWarnings(config)) writeLog({event: 'config_warning', message});
+  if (process.argv.includes('--config')) {
+    // Al arrancar, un archivo de tokens que falta o está mal es un error; aquí es un aviso.
+    try {
+      if (config.user_tokens_file) new UserTokensFile(config.user_tokens_file);
+    } catch (error) {
+      writeLog({event: 'config_warning', message: `Así el servidor no arranca. ${publicError(error).message}`});
+    }
     return void process.stdout.write(JSON.stringify(describeConfig(config), null, 2) + '\n');
+  }
   const [mode, handle] = startServer(config, process.argv);
   handle.server?.once('listening', () => writeLog({event: `${mode}_listening`, port: handle.server.address().port}));
   // Puerto ocupado o sin permiso para abrirlo: se dice en el registro y se sale, sin volcado.
@@ -122,9 +129,11 @@ process.on('unhandledRejection', error => {
   writeLog({event: 'unhandled_rejection', ...publicError(error)});
 });
 
-try {
-  main();
-} catch (error) {
-  writeLog({event: 'startup_error', ...publicError(error)});
-  process.exitCode = 1;
-}
+if (process.argv[2] === 'tokens') process.exitCode = await runTokens(process.argv.slice(3));
+else
+  try {
+    main();
+  } catch (error) {
+    writeLog({event: 'startup_error', ...publicError(error)});
+    process.exitCode = 1;
+  }

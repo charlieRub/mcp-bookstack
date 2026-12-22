@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.1 (2026-12-22)
+
+**Before you upgrade**
+- `BOOKSTACK_USER_TOKENS_FILE` now implies `BOOKSTACK_REQUIRE_USER_TOKEN=true`: people who are not in the file get `USER_TOKEN_REQUIRED` instead of the shared token. Set it to `false` explicitly to keep the old behavior; the server logs a warning at startup.
+- A file with the same email written twice is now rejected. Before, the last entry won silently. Run `tokens check` before upgrading.
+- `stdio` mode does not start with `BOOKSTACK_USER_TOKENS_FILE` set, unless strict mode is turned off explicitly.
+
+**New**
+- `node src/cli.mjs tokens set | remove | list | check` manages the user token file: hidden prompt or standard input, live check against BookStack, atomic replacement with mode `0600`, duplicate detection, and secrets never printed.
+- `MCP_USER_JWT_SECRET` verifies Open WebUI's signed `X-OpenWebUI-User-Jwt` (HS256 only, `iss`, `exp`, `iat`, `nbf`). When set, plain user headers are no longer accepted (`INVALID_IDENTITY`).
+- `BOOKSTACK_USER_TOKEN_HELP` adds your own text to `USER_TOKEN_REQUIRED`.
+- `filtro-capturas.py` `1.0.3` signs its requests when Open WebUI has `FORWARD_USER_INFO_HEADER_JWT_SECRET`.
+
+**Fixed**
+- `deshacer` is tied to the BookStack token that made the change, like proposals.
+- `POST /adjuntos` requires a personal token in strict mode and rejects a malformed `X-BookStack-Token`.
+- Token file errors say whether the file is missing, too open, unreadable or not valid JSON. `--config` warns about them.
+- When BookStack is overloaded, the last list of visible pages is used for up to two more minutes instead of sending everyone to BookStack's search. `user_view_stale` and `user_view_degraded` log it, including views that do not fit in memory.
+- A 403 from BookStack now says whether the token expired, the account has no API access or it lacks permission, in every BookStack language.
+- With personal tokens, tool descriptions and errors no longer list the IDs of books the person cannot see.
+- BookStack `25.11` and later keep books you cannot see when a shelf is updated; comments and docs said otherwise.
+
 ## 0.7.0 (2026-12-22)
 
 - **Per-user BookStack tokens (read & write isolation):**

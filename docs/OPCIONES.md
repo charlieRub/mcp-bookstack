@@ -2,7 +2,7 @@
 
 > Generado por `npm run docs:options` desde `src/config.mjs`. No lo edites a mano: un test comprueba que coincide.
 
-Hay 73 opciones, pero solo **tres son obligatorias**: `BOOKSTACK_URL`, `BOOKSTACK_TOKEN_ID` y `BOOKSTACK_TOKEN_SECRET` (las dos últimas, no si se exige un token por persona). Los demás valores por defecto son los que mejor resultado dieron en las pruebas.
+Hay 75 opciones, pero solo **tres son obligatorias**: `BOOKSTACK_URL`, `BOOKSTACK_TOKEN_ID` y `BOOKSTACK_TOKEN_SECRET` (las dos últimas, no si se exige un token por persona). Los demás valores por defecto son los que mejor resultado dieron en las pruebas.
 
 Se pueden dar como variables de entorno o en un JSON con permisos 600 (`BOOKSTACK_CONFIG_FILE`) usando el nombre de la columna «En el JSON». Si están en los dos sitios, gana la variable.
 
@@ -26,8 +26,10 @@ Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (
 | Variable | En el JSON | Por defecto | Valores | Para qué sirve |
 |---|---|---|---|---|
 | `BOOKSTACK_ALLOW_USER_TOKEN_HEADER` | `allow_user_token_header` | `false` | true / false | Acepta en cada petición la cabecera X-BookStack-Token: <token_id>:<token_secret>. BookStack aplica los permisos de esa cuenta, también al leer y buscar. Si es false, la cabecera se ignora. |
-| `BOOKSTACK_USER_TOKENS_FILE` | `user_tokens_file` | — | hasta 500 caracteres | JSON con permisos 600 que asigna a cada correo su token: {"ana@example.com": "id:secreto"}, o {"token_id", "token_secret"} como valor. La persona se identifica por X-OpenWebUI-User-Email. Se relee solo al cambiar. |
-| `BOOKSTACK_REQUIRE_USER_TOKEN` | `require_user_token` | `false` | true / false | Exige un token personal: sin él, la petición se rechaza (USER_TOKEN_REQUIRED) y nunca se usa el token común, que pasa a ser opcional (si se da, solo sirve para construir el índice). |
+| `BOOKSTACK_USER_TOKENS_FILE` | `user_tokens_file` | — | hasta 500 caracteres | JSON con permisos 600 que asigna a cada correo su token: {"ana@example.com": "id:secreto"}, o {"token_id", "token_secret"} como valor. La persona se identifica por el correo que envía Open WebUI. Se relee solo al cambiar. Se administra con «node src/cli.mjs tokens». |
+| `BOOKSTACK_REQUIRE_USER_TOKEN` | `require_user_token` | `true` con `BOOKSTACK_USER_TOKENS_FILE`; si no, `false` | true / false | Exige un token personal: sin él, la petición se rechaza (USER_TOKEN_REQUIRED) y nunca se usa el token común, que pasa a ser opcional (si se da, solo sirve para construir el índice). Con archivo de tokens se activa solo; false hace que quien no esté en él use el token común. |
+| `BOOKSTACK_USER_TOKEN_HELP` | `user_token_help` | — | hasta 300 caracteres | Texto que se añade al error de quien no tiene token, para decirle a quién acudir (p. ej. «Pide tu alta al equipo de IT»). |
+| `MCP_USER_JWT_SECRET` | `user_jwt_secret` | — | 32 caracteres o más, sin tildes ni saltos de línea | El mismo valor que FORWARD_USER_INFO_HEADER_JWT_SECRET en Open WebUI. Con él, cada llamada debe traer un X-OpenWebUI-User-Jwt válido (HS256) y las cabeceras planas de usuario dejan de contar. Sin él, se usa X-OpenWebUI-User-Email. |
 
 ## Permisos y escritura
 
@@ -120,6 +122,17 @@ Para ver la configuración efectiva, sin secretos: `node src/cli.mjs --config` (
 | `BOOKSTACK_MAX_RESPONSE_BYTES` | `max_response_bytes` | `2097152` | 1024–8388608 | Respuesta máxima de BookStack. |
 | `BOOKSTACK_MAX_OUTPUT_CHARS` | `max_output_chars` | `40000` | 1000–60000 | Respuesta máxima de una herramienta. |
 | `BOOKSTACK_MAX_IMAGE_BYTES` | `max_image_bytes` | `8388608` | 10240–8388608 | Tamaño máximo de una captura (por defecto 8 MiB, igual que /adjuntos). |
+
+## Tokens por persona desde la terminal
+
+En Docker, delante: `docker compose exec mcp-bookstack`. Usan `--file <ruta>`, `BOOKSTACK_USER_TOKENS_FILE` o `/data/user-tokens.json`, y nunca muestran un secreto.
+
+| Orden | Qué hace |
+|---|---|
+| `node src/cli.mjs tokens set <correo>` | Alta o cambio de token. Lo pide sin mostrarlo (o `--token <id:secreto>`, o por la entrada) y lo prueba contra BookStack (salvo con `--no-verify`). |
+| `node src/cli.mjs tokens remove <correo>` | Baja. |
+| `node src/cli.mjs tokens list` | Correos y principio del ID de su token. |
+| `node src/cli.mjs tokens check` | Revisa el archivo y prueba cada token. Termina con 1 si algo falla. |
 
 ## Arranque y red
 

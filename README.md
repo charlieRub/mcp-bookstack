@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/charlieRub/mcp-bookstack/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/charlieRub/mcp-bookstack/test.yml?branch=main&style=flat-square&label=tests" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/version-0.7.0-0F172A?style=flat-square" alt="Version 0.7.0">
+  <img src="https://img.shields.io/badge/version-0.7.1-0F172A?style=flat-square" alt="Version 0.7.1">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/MCP-Streamable_HTTP_%7C_stdio-6E56CF?style=flat-square" alt="MCP: Streamable HTTP and stdio">
   <img src="https://img.shields.io/badge/node-22-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22">
@@ -18,6 +18,7 @@
   <a href="#architecture">Architecture</a> &nbsp;|&nbsp;
   <a href="#compatibility--requirements">Requirements</a> &nbsp;|&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;|&nbsp;
+  <a href="#per-user-permissions-3-layers">Permissions</a> &nbsp;|&nbsp;
   <a href="#tools">Tools</a> &nbsp;|&nbsp;
   <a href="#key-options">Options</a> &nbsp;|&nbsp;
   <a href="#repository-layout">Layout</a> &nbsp;|&nbsp;
@@ -97,13 +98,117 @@ claude mcp add --transport http bookstack https://wiki.example.com/mcp-bookstack
     "bookstack": {
       "command": "docker",
       "args": ["run", "-i", "--rm", "--env-file", "/opt/mcp-bookstack/mcp.env",
-               "--entrypoint", "node", "mcp-bookstack:0.7.0", "src/cli.mjs"]
+               "--entrypoint", "node", "mcp-bookstack:0.7.1", "src/cli.mjs"]
     }
   }
 }
 ```
 
+Over `stdio`, the token in `mcp.env` is that of whoever runs it: use your own `mcp.env`, without `BOOKSTACK_USER_TOKENS_FILE`.
+
 </details>
+
+## Per-user permissions (3 layers)
+
+Everyone searches, reads and writes with **their own BookStack account**. What a person cannot see in the wiki does not exist for them in the chat: not in results, counts or hints.
+
+```mermaid
+flowchart LR
+  U(["User"]) --> O
+  O["<b>1 · Open WebUI</b><br/>Groups: who gets the tool<br/>Signed JWT: who is asking<br/>Elicitation: accepts each change"]
+  O -->|"Bearer + JWT"| M
+  M["<b>2 · mcp-bookstack</b><br/>Verifies the JWT<br/>Uses the personal token<br/>Searches a filtered view"]
+  M -->|"that person's token"| B
+  B["<b>3 · BookStack</b><br/>Roles per shelf and book<br/>Revision signed by their account"]
+```
+
+### Set it up step by step
+
+Example: Ana edits the “Networks” book and Luis only reads it.
+
+**1. BookStack: what each person may do.** In *Settings → Roles*, create `Wiki read` and `Wiki edit`, both with **Access system API**, and give `Wiki edit` **Export content** as well (needed to edit visual-editor pages). In each book's permissions, tick *View* for both roles, and *Create* and *Update* only for `Wiki edit`. Shelf permissions do not cascade to books: use *Copy permissions to books*. Then create an API token in each person's profile.
+
+**2. Add each person.** With the container already running, this asks for the token without showing it, tests it against BookStack and saves it with mode `0600`:
+
+```bash
+docker compose exec mcp-bookstack node src/cli.mjs tokens set ana@example.com
+docker compose exec mcp-bookstack node src/cli.mjs tokens set luis@example.com
+```
+
+**3. Turn it on in `mcp.env`** and apply it with `docker compose up -d`. Do this after step 2: the server does not start if the file is missing.
+
+```bash
+# With this file, anyone not listed is refused (BOOKSTACK_REQUIRE_USER_TOKEN=true is implied)
+BOOKSTACK_USER_TOKENS_FILE=/data/user-tokens.json
+BOOKSTACK_USER_TOKEN_HELP=Ask the IT team for access
+# Signed identity: openssl rand -hex 32, and the same value in Open WebUI
+MCP_USER_JWT_SECRET=
+# Writes: BookStack roles set the real limit
+BOOKSTACK_WRITE_ALL=true
+BOOKSTACK_WRITE_USERS=ana@example.com
+BOOKSTACK_REQUIRE_FORM=true
+```
+
+`BOOKSTACK_TOKEN_ID` and `_SECRET` become optional. If you keep them, with a read-only account that can see the whole wiki, they are used to build the search index.
+
+**4. Open WebUI (`0.14.3`): who is asking.** Grant the tool only to the groups that need it, close sign-up or use SSO, and set:
+
+```bash
+ENABLE_FORWARD_USER_INFO_HEADERS=true
+# Same value as MCP_USER_JWT_SECRET
+FORWARD_USER_INFO_HEADER_JWT_SECRET=
+FORWARD_USER_INFO_HEADER_JWT_EXPIRES_SECONDS=1800
+```
+
+Open WebUI signs the JWT once per message. With the default 300 s it would expire when someone takes more than five minutes to accept a change.
+
+**5. Check and manage it.** Everything applies without a restart. The command output is in Spanish:
+
+```console
+$ docker compose exec mcp-bookstack node src/cli.mjs tokens check
+correo           | estado   | libros_visibles
+ana@example.com  | OK       | 12
+luis@example.com | CADUCADO | —
+- luis@example.com: Ha caducado: amplía su fecha en BookStack o crea otro.
+```
+
+Status is `OK`, `REVOCADO` (revoked), `CADUCADO` (expired), `SIN_PERMISO_API` (no API permission) or `ERROR`; `libros_visibles` is the number of visible books.
+
+| Command | Purpose |
+|---|---|
+| `tokens set <email>` | Add a person or change their token |
+| `tokens check` | Test every token. Exits with `1` if any fails, so it works in a scheduled job |
+| `tokens list` | See who is registered |
+| `tokens remove <email>` | Remove a person: their next request is refused |
+
+### What each person gets
+
+| In the chat | Luis (read) | Ana (edit) | Someone without a token |
+|---|---|---|---|
+| Search and read “Networks” | Yes | Yes | `USER_TOKEN_REQUIRED`, with your help text |
+| Search for something in a book they cannot see | “Not documented” | “Not documented” | `USER_TOKEN_REQUIRED` |
+| Ask for a change in “Networks” | `USER_READ_ONLY` | Proposal → form → saved | `USER_TOKEN_REQUIRED` |
+| Author in BookStack's history | — | Ana | — |
+
+Security limits and assumptions: [SECURITY.md](SECURITY.md).
+
+## Chat screenshots (`filtro-capturas.py`)
+
+MCP servers do not directly receive images pasted into an Open WebUI chat. To let users attach screenshots when creating or updating BookStack pages, this repository includes the Open WebUI Filter function [examples/open-webui/filtro-capturas.py](examples/open-webui/filtro-capturas.py) (`1.0.3`), paired with `BOOKSTACK_CHAT_IMAGES=true`.
+
+### How it works under the hood
+
+1. **`inlet()` intercepts user messages containing images** before they reach the model.
+2. **Reads the existing `bookstack` connection from Open WebUI** (`Config.get('tool_server.connections')`), deriving `/adjuntos` from `/mcp` and reusing `MCP_BEARER_TOKEN` without hardcoding any secret in the filter.
+3. **Re-encodes every image from raw pixels (`redibujar`):** opens the image with Pillow (PNG/JPEG/WEBP/GIF only, capped at 50 MP and 4096 px per side, 2 concurrent decodes max), applies EXIF orientation, and writes a fresh PNG/JPEG from raw pixels (stripping EXIF, GPS, and embedded payloads). The MCP server validates and cleans it again independently.
+4. **Identity & caching:** when Open WebUI sets `FORWARD_USER_INFO_HEADER_JWT_SECRET`, the filter signs and sends `X-OpenWebUI-User-Jwt` (HS256); otherwise it sends `X-OpenWebUI-User-Email`. Uploaded attachments are cached per `(email, chat, sha256)` so subsequent turns skip re-uploading, and an 18 s total time budget per message prevents stalling the chat if the MCP is slow.
+5. **Tags `adjunto:N` without writing to BookStack yet:** the MCP stages the image in memory scoped to that user and chat and returns `N`; the filter appends `[La captura anterior es adjunto:N]`. The model references `![description](adjunto:N)` in its proposal, and **only after the user confirms** does the MCP upload the image to BookStack's gallery and embed it in the page.
+
+### Setup in Open WebUI `0.14.x`
+
+1. In `mcp.env`, set `BOOKSTACK_CHAT_IMAGES=true` (and `BOOKSTACK_GET_IMAGE=true` to let vision models inspect existing wiki screenshots).
+2. In Open WebUI: **Workspace → Functions → `+`** → paste [examples/open-webui/filtro-capturas.py](examples/open-webui/filtro-capturas.py) → **Save**, and enable it on your BookStack model.
+3. **Viewing existing screenshots (`get_image`):** Open WebUI `0.14.x` handles MCP `image` blocks natively — no extra tool is needed. *(Only legacy `0.8.x` needed the bridge tool [examples/open-webui/herramienta-capturas.py](examples/open-webui/herramienta-capturas.py).)*
 
 ## Tools
 
@@ -138,7 +243,9 @@ Full reference: [docs/OPCIONES.md](docs/OPCIONES.md) · Example file: [mcp.env.e
 | `BOOKSTACK_CHAT_IMAGES` | `false` | Enable `POST /adjuntos` for chat screenshot uploads (max 8 MiB) |
 | `BOOKSTACK_REQUIRE_FORM` | `false` | Require MCP Elicitation modal (`true` recommended on Open WebUI `0.13+`/`0.14+`; keep `false` on `0.8.x`) |
 | `BOOKSTACK_USER_TOKENS_FILE` | *(unset)* | Mode-`0600` JSON map (`email → token_id:token_secret`) for per-user BookStack read/write permissions (hot-reloaded) |
-| `BOOKSTACK_REQUIRE_USER_TOKEN` | `false` | Require a per-user token on every call (`USER_TOKEN_REQUIRED` if missing; never falls back to shared token) |
+| `BOOKSTACK_REQUIRE_USER_TOKEN` | `true` with the file, else `false` | Require a per-user token on every call (`USER_TOKEN_REQUIRED` if missing; never falls back to shared token) |
+| `BOOKSTACK_USER_TOKEN_HELP` | *(empty)* | Text shown to people without a token, e.g. `Ask the IT team for access` |
+| `MCP_USER_JWT_SECRET` | *(unset)* | Secret (`≥ 32` chars) equal to Open WebUI's `FORWARD_USER_INFO_HEADER_JWT_SECRET`. Only signed identities are accepted |
 | `BOOKSTACK_ALLOW_USER_TOKEN_HEADER` | `false` | Accept `X-BookStack-Token: <id>:<secret>` per request (for personal MCP connections; keep `false` when using the file) |
 | `BOOKSTACK_TICKET_PATTERN` | *(empty)* | Optional regex enforcing ticket IDs (e.g. `^INC\d{4,6}$`) |
 | `BOOKSTACK_PUBLIC_URL` | `BOOKSTACK_URL` | External URL used in page links when BookStack is reached via loopback/Docker |
@@ -156,8 +263,11 @@ mcp-bookstack/
 │   ├── search-index.mjs    # Incremental in-memory section search index
 │   ├── secrets.mjs         # Password, token, private key & URL credential guard
 │   ├── clean-image.mjs     # PNG/JPEG re-encoding & EXIF/metadata stripping
+│   ├── identity.mjs        # Open WebUI identity: signed JWT or header
+│   ├── user-tokens.mjs     # Personal token, sessions and per-user view
+│   ├── tokens-cli.mjs      # "tokens" command: set, remove, list and check
 │   └── bookstack-api.mjs   # Hardened BookStack REST client (SSRF/rate-limit safe)
-├── test/                   # 358 unit/integration tests + 27 hostile/ReDoS tests
+├── test/                   # 383 unit/integration tests + 27 hostile/ReDoS tests
 ├── deploy/                 # Reverse proxy example (nginx)
 ├── examples/open-webui/    # Open WebUI screenshot filter
 ├── prompts/                # Optional assistant system prompt
@@ -170,7 +280,7 @@ mcp-bookstack/
 - **Audit logs & traceability:** [docs/AUDITORIA.md](docs/AUDITORIA.md)
 - **Using with AI agents:** [docs/AGENTES.md](docs/AGENTES.md)
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
-- **Run checks locally:** `npm run security:gate` (ESLint + Prettier + `npm audit` + 358 tests + 27 hostile tests)
+- **Run checks locally:** `npm run security:gate` (ESLint + Prettier + `npm audit` + 383 tests + 27 hostile tests)
 
 ## License
 

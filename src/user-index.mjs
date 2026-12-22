@@ -12,6 +12,7 @@ import {SectionIndex, listAll} from './search-index.mjs';
 
 const MAX_VIEWS = 16;
 const VIEW_IDLE_MS = 15 * 60_000;
+const REPORT_EVERY_MS = 60_000;
 const VIEW_COST = 0.5; // memoria de una vista frente a la del índice común: las listas de raíces, sin el texto
 
 /** Lo que ve un token en BookStack: páginas, y nombres de libros y capítulos. Null si hay más de max páginas. */
@@ -76,9 +77,19 @@ class IndexView extends SectionIndex {
 
 export class IndexViews {
   views = new Map(); // clave de la visibilidad → {view, bytes, used}, de la menos a la más reciente
+  reported = new Map(); // «evento|motivo» → cuándo se anotó por última vez
 
   constructor(shared) {
     this.shared = shared;
+  }
+
+  /** Anota por qué alguien no usa su vista al día: una vez por minuto y motivo, porque puede pasar en cada búsqueda. */
+  report(event, motivo, details) {
+    const key = `${event}|${motivo}`;
+    const now = Date.now();
+    if (now - (this.reported.get(key) ?? -Infinity) < REPORT_EVERY_MS) return;
+    this.reported.set(key, now);
+    this.shared.log({event, motivo, ...details});
   }
 
   /**
@@ -90,10 +101,24 @@ export class IndexViews {
     const {shared, views} = this;
     const now = Date.now();
     for (const [key, v] of views) if (!shared.ready || now - v.used > VIEW_IDLE_MS) views.delete(key);
-    if (!shared.ready || !visibility) return null;
+    if (!shared.ready) return null;
+    if (!visibility) {
+      this.report('user_view_degraded', 'demasiadas_paginas', {
+        message: 'Una persona ve más páginas de las que admite BOOKSTACK_INDEX_MAX_PAGES: busca con BookStack.',
+      });
+      return null;
+    }
     const missing = visibility.pages.filter(id => !shared.pages.has(id));
     const unread = new Set(shared.unread);
-    if (missing.some(id => !unread.has(id))) return null;
+    const unseen = missing.filter(id => !unread.has(id)).length;
+    if (unseen) {
+      this.report('user_view_degraded', 'faltan_en_el_indice', {
+        message:
+          'Una persona ve páginas que no están en el índice (recién creadas, o el token común no llega a ellas): busca con BookStack.',
+        paginas: unseen,
+      });
+      return null;
+    }
 
     let entry = views.get(visibility.key);
     if (entry) {
@@ -116,7 +141,16 @@ export class IndexViews {
     const total = () => [...views.values()].reduce((n, v) => n + v.bytes, base + bytes);
     while (views.size && (views.size >= MAX_VIEWS || total() > shared.heapBudget))
       views.delete(views.keys().next().value);
-    if (total() > shared.heapBudget) return null;
+    if (total() > shared.heapBudget) {
+      this.report('user_view_degraded', 'memoria', {
+        message:
+          'La vista de una persona no cabe en la memoria del proceso: busca con BookStack. Para que use el índice, da más memoria (NODE_OPTIONS=--max-old-space-size y mem_limit).',
+        paginas: visibility.pages.length,
+        necesita_mb: Math.ceil((base + bytes) / 1048576),
+        tope_mb: Math.floor(shared.heapBudget / 1048576),
+      });
+      return null;
+    }
     const view = new IndexView(shared, visibility);
     view.auxFetch = shared.auxFetch ??= auxiliaryFetch(shared.config); // las mismas conexiones para los embeddings
     return {view, bytes};

@@ -6,12 +6,13 @@ import {toNodeHandler} from '@modelcontextprotocol/node';
 import {MAX_ATTACHMENT_BYTES} from './attachments.mjs';
 import {BookStackApi} from './bookstack-api.mjs';
 import {SectionIndex} from './search-index.mjs';
-import {inList, normalizeEmail} from './config.mjs';
+import {inList} from './config.mjs';
 import {AppError} from './errors.mjs';
+import {identityFrom} from './identity.mjs';
 import {createServer} from './server.mjs';
 import {WikiStructure} from './structure.mjs';
 import {createProposalStore} from './proposal-store.mjs';
-import {UserSessions} from './user-tokens.mjs';
+import {TOKEN_HEADER, UserSessions} from './user-tokens.mjs';
 
 /** Cuerpo máximo de una petición: 64 KiB, y con escritura lo que quepa en un cambio de write_max_chars. */
 export const maxBodyBytes = config => 65536 + (config.write_enabled ? config.write_max_chars * 2 : 0);
@@ -99,15 +100,31 @@ export function createMcpHttpHandler(config, {audit, auditRequest = audit, maxAc
       if (!config.write_enabled || !config.chat_images)
         return deny(res, 404, 'Las capturas del chat no están activadas.');
       // Quién es y si puede, antes de leer un solo byte de la captura.
-      const who = {
-        owner: normalizeEmail(req.headers['x-openwebui-user-email']),
-        chat: String(req.headers['x-openwebui-chat-id'] ?? '').slice(0, 200),
-      };
+      const identity = identityFrom(name => req.headers[name], config);
+      const who = {owner: identity.email, chat: String(req.headers['x-openwebui-chat-id'] ?? '').slice(0, 200)};
       const reject = (...reason) => deny(res, ...reason);
+      const rejectError = (status, e) => {
+        audit({
+          event: 'chat_image',
+          status: e.code,
+          ...(who.owner ? {usuario: who.owner} : {}),
+          ...(identity.reason ? {motivo: identity.reason} : {}),
+          ip: req.socket.remoteAddress,
+        });
+        return reject(status, e.message);
+      };
+      if (identity.error) return rejectError(403, identity.error);
       if (!who.owner || !who.chat)
         return reject(400, 'Faltan la persona o el chat (ENABLE_FORWARD_USER_INFO_HEADERS).');
       if (!inList(config.allowed_users, who.owner) || !inList(config.write_users, who.owner))
         return reject(403, 'Persona no autorizada.');
+      // El mismo token que se le pedirá para usar la captura. Aquí no se prueba contra BookStack: eso pasa al usarla.
+      try {
+        users.tokenFor(req.headers[TOKEN_HEADER]?.trim(), who.owner);
+      } catch (e) {
+        if (!(e instanceof AppError)) throw e;
+        return rejectError(e.retryable ? 503 : 403, e);
+      }
       if (Number(req.headers['content-length']) > MAX_ATTACHMENT_BYTES) return reject(413, 'La captura pasa de 8 MB.');
       if (uploading >= MAX_UPLOADS) return deny(res, 503, 'Servidor ocupado; reintente.');
       uploading++;
