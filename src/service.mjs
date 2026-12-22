@@ -214,7 +214,7 @@ export class WikiService {
       content =
         page.markdown ||
         (await this.api.get(`pages/${id}/export/markdown`, {}, {text: true, signal}).catch(e => {
-          if (e?.code !== 'ACCESS_DENIED' || typeof page.html !== 'string') throw e;
+          if (signal?.aborted || typeof page.html !== 'string') throw e;
           return htmlToText(page.html, {markHeadings: true});
         }));
     }
